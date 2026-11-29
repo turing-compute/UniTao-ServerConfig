@@ -17,7 +17,7 @@
 #   --install-dir — 安装目录（绝对路径），脚本、routes.json、unit 文件都放在这里。
 #                   首次安装必填；已安装过时可省略，沿用已注册服务所在的目录
 #   --routes    — 要安装的路由文件（不指定则保留已有的 routes.json）
-#   --interval  — 兜底检查间隔秒数（默认沿用 unit 模板中的 300）
+#   --interval  — 兜底检查间隔秒数（不指定则沿用已有安装的值，首次安装为 unit 模板中的 300）
 #   --uninstall — 停止并删除服务和脚本（保留 routes.json）
 #
 # 示例:
@@ -54,12 +54,19 @@ done
 
 # 已注册服务的安装目录：从 unit 的 ExecStart 中取脚本所在目录（没装过则为空）。
 # 新布局（unit 在安装目录、link 注册）和旧布局（unit 直接写在 /etc/systemd/system）都适用。
-installed_dir() {
+installed_exec() {
     [[ -e "$UNIT_LINK" ]] || return 0
+    grep -m1 '^ExecStart=' "$UNIT_LINK" || true
+}
+installed_dir() {
     local script
-    script="$(grep -m1 '^ExecStart=' "$UNIT_LINK" | grep -o "/[^ ]*/${SCRIPT_NAME}" || true)"
+    script="$(installed_exec | grep -o "/[^ ]*/${SCRIPT_NAME}" || true)"
     [[ -n "$script" ]] && dirname "$script"
     return 0
+}
+# 已注册服务的 --interval 值（没装过或没写则为空）
+installed_interval() {
+    installed_exec | grep -oE -- '--interval [1-9][0-9]*' | awk '{print $2}' || true
 }
 
 if [[ -z "$INSTALL_DIR" ]]; then
@@ -115,6 +122,10 @@ command -v ip >/dev/null || die "未找到 ip（iproute2）"
 [[ -f "$UNIT_TEMPLATE" ]] || die "找不到 unit 模板 ${UNIT_TEMPLATE}"
 if [[ -n "$INTERVAL" ]]; then
     [[ "$INTERVAL" =~ ^[1-9][0-9]*$ ]] || die "--interval 必须是正整数: $INTERVAL"
+else
+    # 重新生成 unit 时沿用原来的值，避免更新后变回模板默认值（必须在覆盖 unit 文件前读取）
+    INTERVAL="$(installed_interval)"
+    [[ -n "$INTERVAL" ]] && echo "未指定 --interval，沿用已有安装的值: ${INTERVAL}s"
 fi
 if [[ -n "$ROUTES" ]]; then
     [[ -f "$ROUTES" ]] || die "路由文件不存在: $ROUTES"

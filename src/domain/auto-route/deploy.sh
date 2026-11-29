@@ -16,7 +16,7 @@
 #   ssh_user   — SSH 用户（默认 ubuntu，需要免密 sudo）
 #   --ssh-key  — SSH 私钥路径（可选，传给 ssh -i）
 #   --routes   — 本地路由文件，部署为 VM 上的 routes.json（不指定则保留 VM 上已有的）
-#   --interval — 兜底检查间隔秒数（默认 300）
+#   --interval — 兜底检查间隔秒数（不指定则沿用 VM 上已有安装的值，首次部署为 300）
 #
 # 示例:
 #   ./deploy.sh 192.168.1.104 --install-dir /opt/unitao/domain/auto-route --routes ./my-routes.json
