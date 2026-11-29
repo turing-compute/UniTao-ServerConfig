@@ -11,16 +11,19 @@
 #   4. 生成 systemd unit 到同一目录，systemctl link 注册，enable 并 (re)start 服务
 #
 # 用法:
-#   sudo ./install.sh --install-dir <目录> [--routes <routes.json>] [--interval <秒>]
-#   sudo ./install.sh --install-dir <目录> --uninstall
+#   sudo ./install.sh [--install-dir <目录>] [--routes <routes.json>] [--interval <秒>]
+#   sudo ./install.sh [--install-dir <目录>] --uninstall
 #
-#   --install-dir — 安装目录（必填，绝对路径），脚本、routes.json、unit 文件都放在这里
+#   --install-dir — 安装目录（绝对路径），脚本、routes.json、unit 文件都放在这里。
+#                   首次安装必填；已安装过时可省略，沿用已注册服务所在的目录
 #   --routes    — 要安装的路由文件（不指定则保留已有的 routes.json）
 #   --interval  — 兜底检查间隔秒数（默认沿用 unit 模板中的 300）
 #   --uninstall — 停止并删除服务和脚本（保留 routes.json）
 #
 # 示例:
 #   sudo ./install.sh --install-dir /opt/unitao/domain/auto-route --routes ./my-routes.json
+#   sudo ./install.sh --routes ./my-routes.json      # 已安装过：沿用原目录更新
+#   sudo ./install.sh --uninstall                    # 已安装过：卸载原目录中的安装
 #
 set -euo pipefail
 
@@ -49,7 +52,24 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-[[ -n "$INSTALL_DIR" ]] || { echo "缺少 --install-dir" >&2; usage 2; }
+# 已注册服务的安装目录：从 unit 的 ExecStart 中取脚本所在目录（没装过则为空）。
+# 新布局（unit 在安装目录、link 注册）和旧布局（unit 直接写在 /etc/systemd/system）都适用。
+installed_dir() {
+    [[ -e "$UNIT_LINK" ]] || return 0
+    local script
+    script="$(grep -m1 '^ExecStart=' "$UNIT_LINK" | grep -o "/[^ ]*/${SCRIPT_NAME}" || true)"
+    [[ -n "$script" ]] && dirname "$script"
+    return 0
+}
+
+if [[ -z "$INSTALL_DIR" ]]; then
+    INSTALL_DIR="$(installed_dir)"
+    if [[ -z "$INSTALL_DIR" ]]; then
+        echo "未指定 --install-dir，本机也没有已安装的 auto-route（首次安装必须指定）" >&2
+        usage 2
+    fi
+    echo "未指定 --install-dir，沿用已有安装目录: ${INSTALL_DIR}"
+fi
 # 路径会写进 unit 的 ExecStart，只允许不需要转义的字符
 [[ "$INSTALL_DIR" =~ ^/[A-Za-z0-9._/@+-]+$ ]] \
     || die "--install-dir 必须是绝对路径，只能包含字母、数字和 ._/@+-: $INSTALL_DIR"
@@ -144,9 +164,12 @@ current="$(linked_dir)"
 if [[ -n "$current" && "$current" != "$INSTALL_DIR" ]]; then
     systemctl disable "$UNIT_NAME" >/dev/null 2>&1 || true
     rm -f "$UNIT_LINK"
-    echo "  已移除旧的 ${UNIT_LINK}（原指向 ${current}）"
-    [[ "$current" == "/etc/systemd/system" ]] \
-        || echo "  注意：${current} 下的旧文件没有删除，确认不用后可手动清理"
+    if [[ "$current" == "/etc/systemd/system" ]]; then
+        echo "  已移除旧版本直接写在 ${UNIT_LINK} 的 unit 文件"
+    else
+        echo "  已移除旧的 ${UNIT_LINK}（原指向 ${current}）"
+        echo "  注意：${current} 下的旧文件没有删除，确认不用后可手动清理"
+    fi
 fi
 systemctl link "$UNIT_FILE" >/dev/null
 systemctl daemon-reload

@@ -8,10 +8,11 @@
 #   3. 删除临时目录
 #
 # 用法:
-#   ./deploy.sh <vm_ip> [ssh_user] --install-dir <目录> [--ssh-key <path>] [--routes <routes.json>] [--interval <秒>]
+#   ./deploy.sh <vm_ip> [ssh_user] [--install-dir <目录>] [--ssh-key <path>] [--routes <routes.json>] [--interval <秒>]
 #
 #   vm_ip      — 目标 VM IP（必填）
-#   --install-dir — VM 上的安装目录（必填，绝对路径）
+#   --install-dir — VM 上的安装目录（绝对路径）。首次部署必填；
+#                   VM 上已安装过时可省略，沿用已注册服务所在的目录
 #   ssh_user   — SSH 用户（默认 ubuntu，需要免密 sudo）
 #   --ssh-key  — SSH 私钥路径（可选，传给 ssh -i）
 #   --routes   — 本地路由文件，部署为 VM 上的 routes.json（不指定则保留 VM 上已有的）
@@ -21,7 +22,7 @@
 #   ./deploy.sh 192.168.1.104 --install-dir /opt/unitao/domain/auto-route --routes ./my-routes.json
 #   ./deploy.sh 192.168.1.104 root --install-dir /opt/unitao/domain/auto-route \
 #       --ssh-key ~/.ssh/host_key --routes ./my-routes.json
-#   ./deploy.sh 192.168.1.104 --install-dir /opt/unitao/domain/auto-route   # 只更新脚本，保留 routes.json
+#   ./deploy.sh 192.168.1.104                # 已安装过：沿用原目录，只更新脚本，保留 routes.json
 #
 # 前提:
 #   - 目标 VM 有 python3、iproute2、systemd
@@ -53,9 +54,9 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-[[ -n "$INSTALL_DIR" ]] || { echo "缺少 --install-dir" >&2; usage 2; }
-# 与 install.sh 相同的限制，提前报错（路径会写进 unit 的 ExecStart，也会拼进远程命令）
-if [[ ! "$INSTALL_DIR" =~ ^/[A-Za-z0-9._/@+-]+$ ]]; then
+# 与 install.sh 相同的限制，提前报错（路径会写进 unit 的 ExecStart，也会拼进远程命令）。
+# 不指定时由 VM 上的 install.sh 沿用已有安装目录，没装过则在那边报错。
+if [[ -n "$INSTALL_DIR" && ! "$INSTALL_DIR" =~ ^/[A-Za-z0-9._/@+-]+$ ]]; then
     echo "ERROR: --install-dir 必须是绝对路径，只能包含字母、数字和 ._/@+-: $INSTALL_DIR" >&2
     exit 1
 fi
@@ -73,7 +74,7 @@ fi
 echo "=== auto-route 部署 ==="
 echo "  Target: ${TARGET}"
 echo "  Source: ${SRC_DIR}"
-echo "  Install dir: ${INSTALL_DIR}"
+echo "  Install dir: ${INSTALL_DIR:-（沿用 VM 上已有的安装）}"
 echo "  Routes: ${ROUTES:-（保留 VM 上已有的）}"
 echo ""
 
@@ -83,7 +84,8 @@ trap 'ssh "${SSH_OPTS[@]}" "$TARGET" "rm -rf ${REMOTE_DIR}" 2>/dev/null || true'
 ssh "${SSH_OPTS[@]}" "$TARGET" "mkdir -p ${REMOTE_DIR}/example"
 scp -q "${SSH_OPTS[@]}" "${SRC_DIR}/unitao_auto_routes.py" "${SRC_DIR}/install.sh" "${TARGET}:${REMOTE_DIR}/"
 scp -q "${SSH_OPTS[@]}" "${SRC_DIR}/example/unitao-auto-routes.service" "${TARGET}:${REMOTE_DIR}/example/"
-INSTALL_ARGS=" --install-dir ${INSTALL_DIR}"
+INSTALL_ARGS=""
+[[ -n "$INSTALL_DIR" ]] && INSTALL_ARGS+=" --install-dir ${INSTALL_DIR}"
 if [[ -n "$ROUTES" ]]; then
     scp -q "${SSH_OPTS[@]}" "$ROUTES" "${TARGET}:${REMOTE_DIR}/routes.json"
     INSTALL_ARGS+=" --routes ${REMOTE_DIR}/routes.json"
