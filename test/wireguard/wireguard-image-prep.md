@@ -106,6 +106,8 @@ cd src/domain/wireguard
 ./deploy.sh <vm_ip>
 ```
 
+SSH 认证：Linux / macOS 下 `deploy.sh` 复用同一条 SSH 连接，用密码登录时只需输一次密码（VM 重启后再输一次）；Git Bash 和 PowerShell 不支持连接复用，每次 ssh/scp 都要认证。建议先 `ssh-copy-id <user>@<vm_ip>` 配好密钥。不要用 `sudo` 运行 `deploy.sh`，否则用不到你自己的密钥。
+
 部署脚本会自动：
 - 复制所有 Python 文件到 `/opt/unitao/domain/wireguard/`
 - 升级系统包（`apt upgrade` + `dist-upgrade`），需要重启则自动重启

@@ -3,10 +3,18 @@
 # deploy.sh — Deploy WireGuard agent to a target VM.
 #
 # Steps:
-#   1. Copy agent Python files to VM
-#   2. Create directory structure, move files + verify syntax
-#   3. Upgrade system packages (reboot VM if needed)
-#   4. Run install.py (wireguard-tools + agent config + systemd unit)
+#   1. Copy agent Python files to a temp dir on the VM (one scp)
+#   2. Create directory structure, move files + verify syntax,
+#      upgrade system packages (one remote script)
+#   3. Reboot the VM if the upgrade requires it, wait for it to come back
+#   4. Run install.py (wireguard-tools + agent config + systemd unit), restart agent
+#
+# All ssh/scp calls share one SSH connection (ControlMaster), so with password
+# login the SSH password is asked once (again after a reboot). Not under Git Bash /
+# MSYS / Cygwin, whose OpenSSH multiplexing is unreliable: there every ssh/scp
+# connects on its own (use an SSH key to avoid repeated prompts). When run from a
+# terminal, the sudo steps get a tty, so sudo on the VM may prompt for a password
+# (passwordless sudo is still needed when not run from a terminal, e.g. CI).
 #
 # Usage:
 #   ./deploy.sh <vm_ip> [ssh_user] [--ssh-key <path>]
@@ -21,8 +29,9 @@
 #   ./deploy.sh 192.168.1.104 ubuntu --ssh-key ~/.ssh/host_key
 #
 # Prerequisites:
-#   - SSH key loaded in ssh-agent (for HostKey-auth VMs)
 #   - Target VM must have Python 3 installed
+#   - Don't run this script with sudo: ssh would connect as root and not use your
+#     own SSH key. Recommended: ssh-copy-id <ssh_user>@<vm_ip> once.
 #
 set -euo pipefail
 
@@ -39,10 +48,56 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10"
-if [[ -n "$SSH_KEY" ]]; then
-    SSH_OPTS="$SSH_OPTS -i $SSH_KEY"
+if [[ $EUID -eq 0 && -n "${SUDO_USER:-}" ]]; then
+    echo "Note: deploy.sh doesn't need sudo. As root, ssh uses root's keys, not ${SUDO_USER}'s." >&2
 fi
+
+# Share one SSH connection: authenticate once when the master connection is
+# opened, every later ssh/scp reuses it. Disabled on Windows (Git Bash etc.).
+CTRL_DIR=""
+MUX_OPTS=()
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) ;;
+    *)
+        CTRL_DIR="$(mktemp -d /tmp/unitao-ssh.XXXXXX)"
+        MUX_OPTS=(-o ControlMaster=auto -o "ControlPath=${CTRL_DIR}/%C" -o ControlPersist=600)
+        ;;
+esac
+SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10
+          -o LogLevel=ERROR "${MUX_OPTS[@]}")
+if [[ -n "$SSH_KEY" ]]; then
+    SSH_OPTS+=(-i "$SSH_KEY")
+fi
+TARGET="${SSH_USER}@${VM_IP}"
+# Allocate a tty for sudo steps when run from a terminal, so sudo can prompt.
+TTY_OPT=()
+[[ -t 0 ]] && TTY_OPT=(-t)
+
+REMOTE_DIR=""
+LOCAL_TMP=""
+close_master() {
+    [[ -n "$CTRL_DIR" ]] || return 0
+    ssh "${SSH_OPTS[@]}" -O exit "$TARGET" 2>/dev/null || true
+    rm -f "${CTRL_DIR}"/* 2>/dev/null || true
+}
+# Open the shared connection; without multiplexing, just check that login works.
+open_master() {
+    if [[ -n "$CTRL_DIR" ]]; then
+        ssh "${SSH_OPTS[@]}" -fN "$TARGET"
+    else
+        ssh "${SSH_OPTS[@]}" "$TARGET" true
+    fi
+}
+cleanup() {
+    if [[ -n "$REMOTE_DIR" ]]; then
+        ssh "${SSH_OPTS[@]}" "$TARGET" "rm -rf ${REMOTE_DIR}" 2>/dev/null || true
+    fi
+    close_master
+    [[ -n "$CTRL_DIR" ]] && rm -rf "$CTRL_DIR"
+    [[ -n "$LOCAL_TMP" ]] && rm -rf "$LOCAL_TMP"
+    return 0
+}
+trap cleanup EXIT
 
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
 AGENT_DIR="/opt/unitao"
@@ -59,82 +114,116 @@ FILES=(
 )
 
 echo "=== WireGuard Agent Deploy ==="
-echo "  Target: ${SSH_USER}@${VM_IP}"
+echo "  Target: ${TARGET}"
 echo "  Source: ${SRC_DIR}"
 echo ""
 
 # ── Step 1: Copy files to VM ───────────────────────────────────────────
 
 echo "[1/4] Copying agent files ..."
-for f in "${FILES[@]}"; do
-    scp ${SSH_OPTS} "${SRC_DIR}/${f}" "${SSH_USER}@${VM_IP}:/tmp/${f}"
-    echo "  ${f} -> /tmp/${f}"
-done
+if [[ -n "$CTRL_DIR" ]]; then
+    echo "  Connecting to ${TARGET} ..."
+    open_master
+fi
+REMOTE_DIR="$(ssh "${SSH_OPTS[@]}" "$TARGET" 'mktemp -d /tmp/unitao-wg-deploy.XXXXXX')"
 
-# ── Step 2: Create directory structure, move files, verify syntax ───────
+# Remote setup script, shipped with the agent files so it can run with a tty
+# (a heredoc on stdin would rule out ssh -t, and with it a sudo password prompt).
+LOCAL_TMP="$(mktemp -d)"
+cat > "${LOCAL_TMP}/remote_setup.sh" << 'REMOTE_SETUP'
+#!/bin/bash
+# remote_setup.sh <upload_dir> <files...> — runs on the VM as root
+set -e
+UPLOAD_DIR="$1"; shift
+PKG_DIR=/opt/unitao/domain/wireguard
 
-echo ""
 echo "[2/4] Setting up directory structure ..."
-ssh ${SSH_OPTS} "${SSH_USER}@${VM_IP}" bash << 'REMOTE_SETUP'
-sudo mkdir -p /opt/unitao/domain/wireguard
-sudo touch /opt/unitao/domain/__init__.py
-sudo touch /opt/unitao/domain/wireguard/__init__.py
-
-FILES="wg_data.py wg_agent.py wg_config_builder.py wg_key_manager.py wg_agent_service.py install.py prep_image_for_commit.py"
-for f in $FILES; do
-    [ -f "/tmp/$f" ] && sudo mv "/tmp/$f" "/opt/unitao/domain/wireguard/$f"
+mkdir -p "$PKG_DIR"
+touch /opt/unitao/domain/__init__.py "$PKG_DIR/__init__.py"
+for f in "$@"; do
+    mv "$UPLOAD_DIR/$f" "$PKG_DIR/$f"
 done
-
-echo "  Files moved to /opt/unitao/domain/wireguard/"
-sudo chmod +x /opt/unitao/domain/wireguard/*.py
+echo "  Files moved to $PKG_DIR/"
+chmod +x "$PKG_DIR"/*.py
 
 echo "  Verifying Python syntax ..."
-sudo rm -rf /opt/unitao/domain/wireguard/__pycache__
-for f in $FILES; do
-    if ! sudo python3 -m py_compile "/opt/unitao/domain/wireguard/$f" 2>/dev/null; then
+rm -rf "$PKG_DIR/__pycache__"
+for f in "$@"; do
+    if ! python3 -m py_compile "$PKG_DIR/$f" 2>/dev/null; then
         echo "  ERROR: $f has syntax errors" >&2
-        sudo python3 -m py_compile "/opt/unitao/domain/wireguard/$f" 2>&1
+        python3 -m py_compile "$PKG_DIR/$f" 2>&1
         exit 1
     fi
     echo "    $f OK"
 done
 echo "  All files OK."
-REMOTE_SETUP
-
-# ── Step 3: System upgrade ───────────────────────────────────────────
 
 echo ""
 echo "[3/4] Upgrading system packages ..."
-ssh ${SSH_OPTS} "${SSH_USER}@${VM_IP}" 'sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get upgrade -y && sudo DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y'
-if ssh ${SSH_OPTS} "${SSH_USER}@${VM_IP}" '[ -f /var/run/reboot-required ]'; then
+apt-get update -qq
+DEBIAN_FRONTEND=noninteractive apt-get upgrade -y
+DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y
+REMOTE_SETUP
+
+SRC_PATHS=()
+for f in "${FILES[@]}"; do
+    SRC_PATHS+=("${SRC_DIR}/${f}")
+done
+scp -q "${SSH_OPTS[@]}" "${SRC_PATHS[@]}" "${LOCAL_TMP}/remote_setup.sh" "${TARGET}:${REMOTE_DIR}/"
+for f in "${FILES[@]}"; do
+    echo "  ${f} -> ${REMOTE_DIR}/${f}"
+done
+
+# ── Steps 2-3: Directory structure, syntax check, system upgrade ──────
+
+echo ""
+ssh "${SSH_OPTS[@]}" "${TTY_OPT[@]}" "$TARGET" \
+    "sudo bash ${REMOTE_DIR}/remote_setup.sh ${REMOTE_DIR} ${FILES[*]}"
+
+if ssh "${SSH_OPTS[@]}" "$TARGET" '[ -f /var/run/reboot-required ]'; then
     echo "  Reboot required, restarting VM ..."
-    ssh ${SSH_OPTS} "${SSH_USER}@${VM_IP}" 'sudo reboot' || true
+    ssh "${SSH_OPTS[@]}" "${TTY_OPT[@]}" "$TARGET" 'sudo reboot' || true
+    # The reboot kills the shared connection; drop its socket so the next
+    # connection becomes a new master instead of falling back to one
+    # connection (and password prompt) per command.
+    close_master
+    REMOTE_DIR=""   # /tmp is cleared by the reboot anyway
     echo "  Waiting for VM to come back ..."
     sleep 10
+    back=0
     for i in $(seq 1 30); do
-        if ssh ${SSH_OPTS} "${SSH_USER}@${VM_IP}" 'echo ready' 2>/dev/null; then
-            echo "  VM is back online."
+        # Probe the SSH port without authenticating, so waiting doesn't prompt.
+        if timeout 3 bash -c "</dev/tcp/${VM_IP}/22" 2>/dev/null; then
+            back=1
             break
         fi
         echo "  ... $((i*5))s"
         sleep 5
     done
+    [[ $back -eq 1 ]] || { echo "ERROR: VM did not come back after reboot" >&2; exit 1; }
+    echo "  VM is back online, reconnecting ..."
+    connected=0
+    for i in 1 2 3 4 5; do
+        if open_master; then
+            connected=1
+            break
+        fi
+        sleep 5
+    done
+    [[ $connected -eq 1 ]] || { echo "ERROR: cannot reconnect to ${TARGET}" >&2; exit 1; }
 else
     echo "  No reboot required."
 fi
 
-# ── Step 4: Run install.py ───────────────────────────────────────────
+# ── Step 4: Run install.py, restart agent ────────────────────────────
 
 echo ""
 echo "[4/4] Running install.py ..."
-ssh ${SSH_OPTS} "${SSH_USER}@${VM_IP}" \
-    "sudo python3 ${AGENT_PKG_DIR}/install.py --network-config ${AGENT_DIR}/wireguard_network.json"
-
-echo ""
-echo "Restarting agent (to reload updated Python code) ..."
-ssh ${SSH_OPTS} "${SSH_USER}@${VM_IP}" "sudo systemctl restart wg-agent"
+echo "  (then restarting agent to reload updated Python code)"
+ssh "${SSH_OPTS[@]}" "${TTY_OPT[@]}" "$TARGET" \
+    "sudo sh -c 'python3 ${AGENT_PKG_DIR}/install.py --network-config ${AGENT_DIR}/wireguard_network.json && systemctl restart wg-agent'"
 sleep 3
-ssh ${SSH_OPTS} "${SSH_USER}@${VM_IP}" "systemctl is-active wg-agent && echo 'wg-agent is active' || echo 'WARN: wg-agent not active'"
+ssh "${SSH_OPTS[@]}" "$TARGET" "systemctl is-active wg-agent && echo 'wg-agent is active' || echo 'WARN: wg-agent not active'"
 
 echo ""
 echo "=== Deploy complete ==="

@@ -17,6 +17,9 @@ UniTao-ServerConfig 是一个数据驱动的服务器配置自动化工具。它
 # 安装 KVM 所需的系统软件包（qemu-system-x86、libvirt、genisoimage、openvswitch 等）
 ./src/kvm_install.sh
 
+# 禁止主机自动组装 md RAID（deploy-service.sh 每次都会运行；幂等）
+sudo ./src/kvm_disable_md_auto.sh
+
 # 运行任意组件 — runpy.sh 设置 PYTHONPATH=src/，然后用你的参数执行 python3
 ./src/runpy.sh src/kvm/vm/kvm_vm.py --path src/kvm/vm/example/vm.json
 ./src/runpy.sh src/kvm/image/kvm_image.py --path <磁盘数据文件路径.json>
@@ -99,7 +102,7 @@ src/domain/auto-route/deploy.sh <vm_ip> [ssh_user] [--install-dir <目录>] [--r
 
 ### 主机设备发现 (`src/kvm/device/kvm_device.py`)
 
-- **`KvmDevice.discover(type)`** — 只读列出可挂给 VM 的主机设备：`usb`（sysfs `/sys/bus/usb/devices`，跳过 hub，用于 USB 直通）和 `block`（`lsblk` 整块磁盘，用于块设备直通，附 `/dev/disk/by-id` 路径）。USB 硬盘两边互相关联。每个设备带 `attachable`/`reason`：已挂在某个 domain 上（解析 `virsh dumpxml`）、`virsh` 查询失败（`errors.attached`，未知即不可挂）、主机上有挂载点、已激活的 LVM/加密/RAID 等子设备、有内核 holder（`/sys/block/<dev>/holders`）、所属 ZFS 池已导入、或是已挂载多盘 btrfs 的成员时不可挂。只有签名（`LVM2_member` 等）不算主机占用，因为可能是来宾在直通盘上写的；`lsblk` 失败时 `discover_block()` 抛 `SystemError`，`discover()` 在结果中加 `errors.block`。命令行 `kvm_device.py` 是只读发现工具，与 `generate_mac.py` 一样不接受 `--path` 数据文件，不属于下面的 JSON 数据组件模式。REST 层为 `GET /api/v1/devices`（`src/rest/api_device.py`，默认只返回 id 和基本情况，支持 `?type=`、`?attachable=true`、`?detail=true`）和 `GET /api/v1/devices/<id>`（单个设备，USB 硬盘附带另一边的条目），并叠加受管 VM JSON 中 `usbDevices`/`blockDevices` 的占用（`configuredOn`），因为已停止的 VM 没有 domain，libvirt 看不到。
+- **`KvmDevice.discover(type)`** — 只读列出可挂给 VM 的主机设备：`usb`（sysfs `/sys/bus/usb/devices`，跳过 hub，用于 USB 直通）和 `block`（`lsblk` 整块磁盘，用于块设备直通，附 `/dev/disk/by-id` 路径）。USB 硬盘两边互相关联。每个设备带 `attachable`/`reason`：已挂在某个 domain 上（解析 `virsh dumpxml`）、`virsh` 查询失败（`errors.attached`，未知即不可挂）、主机上有挂载点、已激活的 LVM/加密/RAID 等子设备、有内核 holder（`/sys/block/<dev>/holders`）、所属 ZFS 池已导入、或是已挂载多盘 btrfs 的成员时不可挂。只有签名（`LVM2_member` 等）不算主机占用，因为可能是来宾在直通盘上写的；但主机默认会按签名自动组装 md RAID 并激活其上的 LVM，把直通盘占住，所以 `service/deploy-service.sh` 会运行 `src/kvm_disable_md_auto.sh`：主机在用的阵列（有挂载点/swap、LV 已打开、有进程打开；查询失败也按在用）补 `ARRAY` 行，`mdadm.conf` 设 `AUTO -all` 并 `update-initramfs -u`，停止主机没在用、也没列出的阵列；`mdadm.conf` 已有 `ARRAY` 行的阵列不动；`lsblk` 失败时 `discover_block()` 抛 `SystemError`，`discover()` 在结果中加 `errors.block`。命令行 `kvm_device.py` 是只读发现工具，与 `generate_mac.py` 一样不接受 `--path` 数据文件，不属于下面的 JSON 数据组件模式。REST 层为 `GET /api/v1/devices`（`src/rest/api_device.py`，默认只返回 id 和基本情况，支持 `?type=`、`?attachable=true`、`?detail=true`）和 `GET /api/v1/devices/<id>`（单个设备，USB 硬盘附带另一边的条目），并叠加受管 VM JSON 中 `usbDevices`/`blockDevices` 的占用（`configuredOn`），因为已停止的 VM 没有 domain，libvirt 看不到。
 
 ### 网络桥接 (`src/network/bridge/`)
 

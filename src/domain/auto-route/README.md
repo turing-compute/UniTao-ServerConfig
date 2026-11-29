@@ -107,7 +107,11 @@ DIR=/opt/unitao/domain/auto-route
 ./deploy.sh 192.168.1.104                        # 已安装过：沿用原目录，只更新脚本，保留 routes.json
 ```
 
-SSH 用户默认 `ubuntu`，需要免密 sudo。目标机需要 python3、iproute2、systemd。
+SSH 用户默认 `ubuntu`，需要 sudo 权限。目标机需要 python3、iproute2、systemd。
+
+- **不要用 `sudo` 运行 `deploy.sh`**：本机不需要 root，用 sudo 时 ssh 以 root 身份连接，用不到你自己的 SSH 密钥。
+- 所有 ssh/scp 复用同一条连接（ControlMaster），用密码登录时只需输一次 SSH 密码。推荐先 `ssh-copy-id <用户>@<vm_ip>` 配好密钥。
+- 在终端中运行时，`install.sh` 一步会分配 tty，VM 上的 sudo 需要密码时会提示输入；不在终端中运行（如 CI）时需要免密 sudo。
 
 ### 在本机安装（VM 内 / 制作镜像时）
 
