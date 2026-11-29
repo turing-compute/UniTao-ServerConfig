@@ -23,3 +23,8 @@ but here we use wireguard as sample purpose to show how the communication is use
 
 
 
+## domain tool - auto-route
+
+ - Keep static routes on the VM in sync with `routes.json` (add missing, fix wrong, restore deleted)
+ - Long-running service: reacts to `ip monitor` events, with a periodic fallback check
+ - See [auto-route/README.md](auto-route/README.md) for config format, deploy (`deploy.sh` / `install.sh`) and operations
