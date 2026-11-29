@@ -5,30 +5,32 @@
 # 可在 VM 内直接运行，也可在制作镜像时运行；deploy.sh 会把文件拷到目标 VM 后调用它。
 #
 # 步骤:
-#   1. 安装 unitao_auto_routes.py 到 /opt/unitao/domain/auto-route/ 并检查语法
+#   1. 安装 unitao_auto_routes.py 到 --install-dir 并检查语法
 #   2. 安装 routes.json：指定 --routes 时覆盖；否则保留已有的，没有则写入空列表
 #   3. 用 --once --dry-run 校验配置，打印将要做的改动
 #   4. 生成 systemd unit 到同一目录，systemctl link 注册，enable 并 (re)start 服务
 #
 # 用法:
-#   sudo ./install.sh [--routes <routes.json>] [--interval <秒>]
-#   sudo ./install.sh --uninstall
+#   sudo ./install.sh --install-dir <目录> [--routes <routes.json>] [--interval <秒>]
+#   sudo ./install.sh --install-dir <目录> --uninstall
 #
+#   --install-dir — 安装目录（必填，绝对路径），脚本、routes.json、unit 文件都放在这里
 #   --routes    — 要安装的路由文件（不指定则保留已有的 routes.json）
 #   --interval  — 兜底检查间隔秒数（默认沿用 unit 模板中的 300）
 #   --uninstall — 停止并删除服务和脚本（保留 routes.json）
 #
+# 示例:
+#   sudo ./install.sh --install-dir /opt/unitao/domain/auto-route --routes ./my-routes.json
+#
 set -euo pipefail
 
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
-INSTALL_DIR="/opt/unitao/domain/auto-route"
 SCRIPT_NAME="unitao_auto_routes.py"
 UNIT_NAME="unitao-auto-routes.service"
 UNIT_TEMPLATE="${SRC_DIR}/example/${UNIT_NAME}"
-UNIT_FILE="${INSTALL_DIR}/${UNIT_NAME}"            # unit 文件本体，和脚本放在一起
 UNIT_LINK="/etc/systemd/system/${UNIT_NAME}"      # systemctl link 生成的符号链接
-ROUTES_PATH="${INSTALL_DIR}/routes.json"
 
+INSTALL_DIR=""
 ROUTES=""
 INTERVAL=""
 UNINSTALL=0
@@ -38,6 +40,7 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --install-dir) [[ $# -ge 2 ]] || die "--install-dir 需要参数"; INSTALL_DIR="$2"; shift 2 ;;
         --routes)    [[ $# -ge 2 ]] || die "--routes 需要参数"; ROUTES="$2"; shift 2 ;;
         --interval)  [[ $# -ge 2 ]] || die "--interval 需要参数"; INTERVAL="$2"; shift 2 ;;
         --uninstall) UNINSTALL=1; shift ;;
@@ -46,13 +49,33 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+[[ -n "$INSTALL_DIR" ]] || { echo "缺少 --install-dir" >&2; usage 2; }
+# 路径会写进 unit 的 ExecStart，只允许不需要转义的字符
+[[ "$INSTALL_DIR" =~ ^/[A-Za-z0-9._/@+-]+$ ]] \
+    || die "--install-dir 必须是绝对路径，只能包含字母、数字和 ._/@+-: $INSTALL_DIR"
+INSTALL_DIR="$(realpath -m "$INSTALL_DIR")"
+[[ "$INSTALL_DIR" != "/" ]] || die "--install-dir 不能是 /"
+UNIT_FILE="${INSTALL_DIR}/${UNIT_NAME}"            # unit 文件本体，和脚本放在一起
+ROUTES_PATH="${INSTALL_DIR}/routes.json"
+
+# 当前已注册的 unit 文件所在目录（没注册则为空）
+linked_dir() {
+    [[ -e "$UNIT_LINK" || -L "$UNIT_LINK" ]] || return 0
+    dirname "$(readlink -f "$UNIT_LINK")"
+}
+
 [[ $EUID -eq 0 ]] || die "需要 root 权限，请用 sudo 运行"
 command -v systemctl >/dev/null || die "未找到 systemctl"
 
 # ── 卸载 ───────────────────────────────────────────────────────────────
 
 if [[ $UNINSTALL -eq 1 ]]; then
-    echo "=== 卸载 auto-route ==="
+    echo "=== 卸载 auto-route (${INSTALL_DIR}) ==="
+    current="$(linked_dir)"
+    # /etc/systemd/system 表示旧版本直接写在那里的普通 unit 文件，照常卸载
+    if [[ -n "$current" && "$current" != "$INSTALL_DIR" && "$current" != "/etc/systemd/system" ]]; then
+        die "已注册的服务装在 ${current}，不是 ${INSTALL_DIR}；请用 --install-dir ${current}"
+    fi
     systemctl disable --now "$UNIT_NAME" 2>/dev/null || true   # 同时删除 link 生成的符号链接
     rm -f "$UNIT_LINK"
     systemctl daemon-reload
@@ -81,7 +104,11 @@ echo "=== 安装 auto-route ==="
 
 echo "[1/4] 安装脚本到 ${INSTALL_DIR} ..."
 install -d -m 755 "$INSTALL_DIR"
-install -m 755 "${SRC_DIR}/${SCRIPT_NAME}" "${INSTALL_DIR}/${SCRIPT_NAME}"
+if [[ "$(realpath "$SRC_DIR")" == "$INSTALL_DIR" ]]; then
+    echo "  安装目录就是源码目录，不拷贝脚本"
+else
+    install -m 755 "${SRC_DIR}/${SCRIPT_NAME}" "${INSTALL_DIR}/${SCRIPT_NAME}"
+fi
 python3 -m py_compile "${INSTALL_DIR}/${SCRIPT_NAME}" || die "${SCRIPT_NAME} 语法错误"
 rm -rf "${INSTALL_DIR}/__pycache__"
 echo "  ${SCRIPT_NAME} OK"
@@ -112,11 +139,14 @@ if [[ -n "$INTERVAL" ]]; then
 fi
 printf '%s\n' "$unit" > "$UNIT_FILE"
 chmod 644 "$UNIT_FILE"
-# 旧版本把 unit 直接写在 /etc/systemd/system/，那里已有普通文件或指向别处的链接时 link 会失败，先清掉
-if [[ -e "$UNIT_LINK" || -L "$UNIT_LINK" ]] && [[ "$(readlink -f "$UNIT_LINK")" != "$UNIT_FILE" ]]; then
+# /etc/systemd/system/ 下已有普通文件（旧版本直接写在那里）或指向其他目录的链接时 link 会失败，先清掉
+current="$(linked_dir)"
+if [[ -n "$current" && "$current" != "$INSTALL_DIR" ]]; then
     systemctl disable "$UNIT_NAME" >/dev/null 2>&1 || true
     rm -f "$UNIT_LINK"
-    echo "  已移除旧的 ${UNIT_LINK}"
+    echo "  已移除旧的 ${UNIT_LINK}（原指向 ${current}）"
+    [[ "$current" == "/etc/systemd/system" ]] \
+        || echo "  注意：${current} 下的旧文件没有删除，确认不用后可手动清理"
 fi
 systemctl link "$UNIT_FILE" >/dev/null
 systemctl daemon-reload
