@@ -8,7 +8,7 @@
 #   1. 安装 unitao_auto_routes.py 到 /opt/unitao/domain/auto-route/ 并检查语法
 #   2. 安装 routes.json：指定 --routes 时覆盖；否则保留已有的，没有则写入空列表
 #   3. 用 --once --dry-run 校验配置，打印将要做的改动
-#   4. 生成 systemd unit，enable 并 (re)start 服务
+#   4. 生成 systemd unit 到同一目录，systemctl link 注册，enable 并 (re)start 服务
 #
 # 用法:
 #   sudo ./install.sh [--routes <routes.json>] [--interval <秒>]
@@ -25,7 +25,8 @@ INSTALL_DIR="/opt/unitao/domain/auto-route"
 SCRIPT_NAME="unitao_auto_routes.py"
 UNIT_NAME="unitao-auto-routes.service"
 UNIT_TEMPLATE="${SRC_DIR}/example/${UNIT_NAME}"
-UNIT_PATH="/etc/systemd/system/${UNIT_NAME}"
+UNIT_FILE="${INSTALL_DIR}/${UNIT_NAME}"            # unit 文件本体，和脚本放在一起
+UNIT_LINK="/etc/systemd/system/${UNIT_NAME}"      # systemctl link 生成的符号链接
 ROUTES_PATH="${INSTALL_DIR}/routes.json"
 
 ROUTES=""
@@ -52,10 +53,10 @@ command -v systemctl >/dev/null || die "未找到 systemctl"
 
 if [[ $UNINSTALL -eq 1 ]]; then
     echo "=== 卸载 auto-route ==="
-    systemctl disable --now "$UNIT_NAME" 2>/dev/null || true
-    rm -f "$UNIT_PATH"
+    systemctl disable --now "$UNIT_NAME" 2>/dev/null || true   # 同时删除 link 生成的符号链接
+    rm -f "$UNIT_LINK"
     systemctl daemon-reload
-    rm -f "${INSTALL_DIR}/${SCRIPT_NAME}"
+    rm -f "${INSTALL_DIR}/${SCRIPT_NAME}" "$UNIT_FILE"
     rm -rf "${INSTALL_DIR}/__pycache__"
     echo "  服务和脚本已删除。"
     [[ -f "$ROUTES_PATH" ]] && echo "  保留了 ${ROUTES_PATH}，不需要可手动删除。"
@@ -109,9 +110,17 @@ unit="$(sed "s|{auto-route-dir}|${INSTALL_DIR}|g" "$UNIT_TEMPLATE")"
 if [[ -n "$INTERVAL" ]]; then
     unit="$(sed -E "s/--interval [0-9]+/--interval ${INTERVAL}/" <<< "$unit")"
 fi
-printf '%s\n' "$unit" > "$UNIT_PATH"
-chmod 644 "$UNIT_PATH"
+printf '%s\n' "$unit" > "$UNIT_FILE"
+chmod 644 "$UNIT_FILE"
+# 旧版本把 unit 直接写在 /etc/systemd/system/，那里已有普通文件或指向别处的链接时 link 会失败，先清掉
+if [[ -e "$UNIT_LINK" || -L "$UNIT_LINK" ]] && [[ "$(readlink -f "$UNIT_LINK")" != "$UNIT_FILE" ]]; then
+    systemctl disable "$UNIT_NAME" >/dev/null 2>&1 || true
+    rm -f "$UNIT_LINK"
+    echo "  已移除旧的 ${UNIT_LINK}"
+fi
+systemctl link "$UNIT_FILE" >/dev/null
 systemctl daemon-reload
+echo "  ${UNIT_LINK} -> ${UNIT_FILE}"
 systemctl enable "$UNIT_NAME" >/dev/null
 systemctl restart "$UNIT_NAME"
 sleep 2
