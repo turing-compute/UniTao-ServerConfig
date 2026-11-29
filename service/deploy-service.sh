@@ -64,6 +64,11 @@ else
     echo "Python requirements up to date"
 fi
 
+#    c. md RAID auto-assembly (src/kvm_disable_md_auto.sh): guests build md RAID on
+#       passthrough disks; if the host auto-assembles them the disk is held by the
+#       host and can't be attached. Arrays the host itself uses are kept. Idempotent.
+sudo "$REPO_ROOT/src/kvm_disable_md_auto.sh"
+
 # 1. Create runtime directory.
 sudo mkdir -p "$RUNTIME_DIR"
 
