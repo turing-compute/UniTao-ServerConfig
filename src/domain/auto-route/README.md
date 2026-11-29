@@ -19,8 +19,12 @@
 ```
 /opt/unitao/domain/auto-route/unitao_auto_routes.py
 /opt/unitao/domain/auto-route/routes.json
-/etc/systemd/system/unitao-auto-routes.service
+/opt/unitao/domain/auto-route/unitao-auto-routes.service   # unit 文件本体
+/etc/systemd/system/unitao-auto-routes.service             # systemctl link 生成的符号链接
 ```
+
+所有文件都在 `/opt/unitao/domain/auto-route/` 下，unit 通过 `systemctl link` 注册到 systemd。
+`/opt` 必须在开机早期可用（和根分区在同一文件系统即可），否则开机时 systemd 找不到 unit。
 
 ## routes.json
 
