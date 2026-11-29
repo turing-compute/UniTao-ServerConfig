@@ -8,18 +8,20 @@
 #   3. 删除临时目录
 #
 # 用法:
-#   ./deploy.sh <vm_ip> [ssh_user] [--ssh-key <path>] [--routes <routes.json>] [--interval <秒>]
+#   ./deploy.sh <vm_ip> [ssh_user] --install-dir <目录> [--ssh-key <path>] [--routes <routes.json>] [--interval <秒>]
 #
 #   vm_ip      — 目标 VM IP（必填）
+#   --install-dir — VM 上的安装目录（必填，绝对路径）
 #   ssh_user   — SSH 用户（默认 ubuntu，需要免密 sudo）
 #   --ssh-key  — SSH 私钥路径（可选，传给 ssh -i）
 #   --routes   — 本地路由文件，部署为 VM 上的 routes.json（不指定则保留 VM 上已有的）
 #   --interval — 兜底检查间隔秒数（默认 300）
 #
 # 示例:
-#   ./deploy.sh 192.168.1.104 --routes ./my-routes.json
-#   ./deploy.sh 192.168.1.104 root --ssh-key ~/.ssh/host_key --routes ./my-routes.json
-#   ./deploy.sh 192.168.1.104            # 只更新脚本，保留 VM 上的 routes.json
+#   ./deploy.sh 192.168.1.104 --install-dir /opt/unitao/domain/auto-route --routes ./my-routes.json
+#   ./deploy.sh 192.168.1.104 root --install-dir /opt/unitao/domain/auto-route \
+#       --ssh-key ~/.ssh/host_key --routes ./my-routes.json
+#   ./deploy.sh 192.168.1.104 --install-dir /opt/unitao/domain/auto-route   # 只更新脚本，保留 routes.json
 #
 # 前提:
 #   - 目标 VM 有 python3、iproute2、systemd
@@ -36,11 +38,13 @@ if [[ $# -ge 1 && "$1" != -* ]]; then
     SSH_USER="$1"; shift
 fi
 
+INSTALL_DIR=""
 SSH_KEY=""
 ROUTES=""
 INTERVAL=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --install-dir) INSTALL_DIR="${2:?--install-dir 需要参数}"; shift 2 ;;
         --ssh-key)  SSH_KEY="${2:?--ssh-key 需要参数}"; shift 2 ;;
         --routes)   ROUTES="${2:?--routes 需要参数}"; shift 2 ;;
         --interval) INTERVAL="${2:?--interval 需要参数}"; shift 2 ;;
@@ -48,6 +52,13 @@ while [[ $# -gt 0 ]]; do
         *)          echo "未知参数: $1" >&2; usage 2 ;;
     esac
 done
+
+[[ -n "$INSTALL_DIR" ]] || { echo "缺少 --install-dir" >&2; usage 2; }
+# 与 install.sh 相同的限制，提前报错（路径会写进 unit 的 ExecStart，也会拼进远程命令）
+if [[ ! "$INSTALL_DIR" =~ ^/[A-Za-z0-9._/@+-]+$ ]]; then
+    echo "ERROR: --install-dir 必须是绝对路径，只能包含字母、数字和 ._/@+-: $INSTALL_DIR" >&2
+    exit 1
+fi
 
 SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10)
 [[ -n "$SSH_KEY" ]] && SSH_OPTS+=(-i "$SSH_KEY")
@@ -62,6 +73,7 @@ fi
 echo "=== auto-route 部署 ==="
 echo "  Target: ${TARGET}"
 echo "  Source: ${SRC_DIR}"
+echo "  Install dir: ${INSTALL_DIR}"
 echo "  Routes: ${ROUTES:-（保留 VM 上已有的）}"
 echo ""
 
@@ -71,7 +83,7 @@ trap 'ssh "${SSH_OPTS[@]}" "$TARGET" "rm -rf ${REMOTE_DIR}" 2>/dev/null || true'
 ssh "${SSH_OPTS[@]}" "$TARGET" "mkdir -p ${REMOTE_DIR}/example"
 scp -q "${SSH_OPTS[@]}" "${SRC_DIR}/unitao_auto_routes.py" "${SRC_DIR}/install.sh" "${TARGET}:${REMOTE_DIR}/"
 scp -q "${SSH_OPTS[@]}" "${SRC_DIR}/example/unitao-auto-routes.service" "${TARGET}:${REMOTE_DIR}/example/"
-INSTALL_ARGS=""
+INSTALL_ARGS=" --install-dir ${INSTALL_DIR}"
 if [[ -n "$ROUTES" ]]; then
     scp -q "${SSH_OPTS[@]}" "$ROUTES" "${TARGET}:${REMOTE_DIR}/routes.json"
     INSTALL_ARGS+=" --routes ${REMOTE_DIR}/routes.json"

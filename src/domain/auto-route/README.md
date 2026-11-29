@@ -14,17 +14,20 @@
 | `example/routes.json` | 路由文件示例 |
 | `example/unitao-auto-routes.service` | systemd unit 模板（`{auto-route-dir}` 由 `install.sh` 替换） |
 
-安装后的布局：
+安装目录没有默认值，由 `install.sh` / `deploy.sh` 的 `--install-dir` 指定（必填）。安装后的布局（`<安装目录>` 即 `--install-dir`）：
 
 ```
-/opt/unitao/domain/auto-route/unitao_auto_routes.py
-/opt/unitao/domain/auto-route/routes.json
-/opt/unitao/domain/auto-route/unitao-auto-routes.service   # unit 文件本体
-/etc/systemd/system/unitao-auto-routes.service             # systemctl link 生成的符号链接
+<安装目录>/unitao_auto_routes.py
+<安装目录>/routes.json
+<安装目录>/unitao-auto-routes.service              # unit 文件本体
+/etc/systemd/system/unitao-auto-routes.service    # systemctl link 生成的符号链接
 ```
 
-所有文件都在 `/opt/unitao/domain/auto-route/` 下，unit 通过 `systemctl link` 注册到 systemd。
-`/opt` 必须在开机早期可用（和根分区在同一文件系统即可），否则开机时 systemd 找不到 unit。
+所有文件都在安装目录下，unit 通过 `systemctl link` 注册到 systemd。
+
+- 安装目录必须是绝对路径，只能包含字母、数字和 `._/@+-`（路径会写进 unit 的 `ExecStart`）。
+- 安装目录所在文件系统必须在开机早期可用（和根分区在同一文件系统即可），否则开机时 systemd 找不到 unit。
+- 一台机器只有一个 `unitao-auto-routes` 服务。换目录重新安装时，旧的链接会被替换，旧目录里的文件不会删除。
 
 ## routes.json
 
@@ -98,9 +101,10 @@ sudo python3 unitao_auto_routes.py --path routes.json --once --dry-run
 
 ```bash
 cd src/domain/auto-route
-./deploy.sh 192.168.1.104 --routes ./my-routes.json
-./deploy.sh 192.168.1.104 root --ssh-key ~/.ssh/host_key --routes ./my-routes.json --interval 120
-./deploy.sh 192.168.1.104      # 只更新脚本，保留 VM 上已有的 routes.json
+DIR=/opt/unitao/domain/auto-route
+./deploy.sh 192.168.1.104 --install-dir $DIR --routes ./my-routes.json
+./deploy.sh 192.168.1.104 root --install-dir $DIR --ssh-key ~/.ssh/host_key --routes ./my-routes.json --interval 120
+./deploy.sh 192.168.1.104 --install-dir $DIR      # 只更新脚本，保留 VM 上已有的 routes.json
 ```
 
 SSH 用户默认 `ubuntu`，需要免密 sudo。目标机需要 python3、iproute2、systemd。
@@ -108,12 +112,14 @@ SSH 用户默认 `ubuntu`，需要免密 sudo。目标机需要 python3、iprout
 ### 在本机安装（VM 内 / 制作镜像时）
 
 ```bash
-sudo ./install.sh --routes ./my-routes.json   # 安装或更新，覆盖 routes.json
-sudo ./install.sh                             # 只更新脚本和 unit；没有 routes.json 时写入空列表
-sudo ./install.sh --uninstall                 # 停止并删除服务和脚本，保留 routes.json 和已加的路由
+DIR=/opt/unitao/domain/auto-route
+sudo ./install.sh --install-dir $DIR --routes ./my-routes.json   # 安装或更新，覆盖 routes.json
+sudo ./install.sh --install-dir $DIR                             # 只更新脚本和 unit；没有 routes.json 时写入空列表
+sudo ./install.sh --install-dir $DIR --uninstall                 # 停止并删除服务和脚本，保留 routes.json 和已加的路由
 ```
 
 `install.sh` 会先用 `--once --dry-run` 校验路由文件（坏文件不会覆盖正在用的配置），并打印将要做的改动，然后 enable 并重启服务。重复运行是安全的。
+卸载时 `--install-dir` 必须和已注册的服务所在目录一致，否则报错并提示实际目录。
 
 ## 运维
 
