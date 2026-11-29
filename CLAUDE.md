@@ -32,6 +32,12 @@ UniTao-ServerConfig 是一个数据驱动的服务器配置自动化工具。它
 # 反向生成桥接数据文件 — 人工逐个运行：先用 --name 确定要为哪个网桥生成数据文件（类似 Terraform import）
 ./src/runpy.sh src/network/bridge/net_bridge_reverse.py --name br0
 ./src/runpy.sh src/network/bridge/net_bridge_reverse.py --name br0 --path <桥接数据文件.json>
+
+# auto-route（领域工具，在 VM 内运行；需要 root，--dry-run 只打印不改路由）
+python3 src/domain/auto-route/unitao_auto_routes.py --path <routes.json> --once --dry-run
+sudo src/domain/auto-route/install.sh --install-dir <安装目录> --routes <routes.json>   # 首次安装
+sudo src/domain/auto-route/install.sh                                                  # 更新，沿用原目录/routes.json/interval
+src/domain/auto-route/deploy.sh <vm_ip> [ssh_user] [--install-dir <目录>] [--routes <routes.json>]
 ```
 
 此仓库中**没有测试、没有 lint 配置、也没有构建步骤**。
@@ -100,6 +106,18 @@ UniTao-ServerConfig 是一个数据驱动的服务器配置自动化工具。它
 - **`net_bridge.py`** — 网络桥接的数据模型、生命周期操作和实时发现。支持 `linuxBridge` 和 `ovsBridge` 类型及其关联的接口列表；根据 JSON 数据创建/删除网桥、增删接口、设置 MAC。另有静态方法 `discover_system_bridges()`（枚举主机现有网桥）与 `get_live_state()`（查询指定网桥的实时接口和 MAC），供 REST 与逆向工具复用。
 - **`net_bridge_reverse.py`** — `net_bridge.py` 的逆向：读取主机上**已存在**的网桥，生成对应的桥接 JSON 数据文件（`bridgeType`/`interfaces`/`macAddress`），用于把存量网桥纳入数据驱动模型。人工逐个运行：`--name` 指定要生成的网桥（必填），`--path` 指定输出数据文件路径（.json，默认打印到 stdout）。
 - **`generate_mac.py`** — 打印一个随机本地管理 MAC 地址（OUI 前缀 `0E:`）。
+
+### 领域工具 (`src/domain/`)
+
+装进 VM（或 VM 镜像）里运行的专用工具，不是在 KVM 主机上管理实体的组件：只依赖 Python 标准库和系统命令，不使用 `src/shared/` 的 `Util`/`Log`，也不走 `runpy.sh`。目前有 `wireguard/`（WireGuard mesh agent）和 `auto-route/`。
+
+- **`auto-route/unitao_auto_routes.py`** — 常驻进程，让 main 路由表符合 `routes.json`（`{"routes": [{"destination", "gateway", "dev", "metric"}]}`，`destination` 可为 `default`，`gateway`/`dev` 至少一个）。
+  - 调和：没有 `gateway`/`dev`/`metric` 完全一致的路由 → `ip route replace`；同目的地、metric 更小且不一致的路由会抢走流量 → `ip route del`（`routes.json` 中另一条同目的地条目要的除外）；metric 更大的同目的地路由和未列出的目的地不动。
+  - 触发：启动时；`ip monitor route link` 有输出时（不解析内容，`--debounce` 去抖后做完整检查，自身改动引发的事件再查一次即收敛）；每 `--interval` 秒兜底（默认 300，覆盖丢事件和 `routes.json` 修改）。`ip monitor` 退出会自动重启并补查。`--no-monitor` 退回纯轮询。
+  - 每次检查重新读取 `routes.json`，坏文件沿用上次成功加载的配置；同一错误只记一次日志。
+- **`auto-route/install.sh`** — 本机安装/更新/卸载（root）。脚本、`routes.json`、unit 文件都放在 `--install-dir`，unit 用 `systemctl link` 注册为 `unitao-auto-routes.service`。`--install-dir`、`--interval` 省略时从已注册 unit 的 `ExecStart` 找回原值（首次安装必须给 `--install-dir`）；`--routes` 先 dry-run 校验再覆盖，不给则保留已有 `routes.json`。兼容旧布局（unit 直接写在 `/etc/systemd/system/`）。
+- **`auto-route/deploy.sh`** — 通过 SSH 拷文件到 VM 临时目录并 `sudo` 运行 `install.sh`。
+- 新增 auto-route 文件时，要同时加进 `install.sh` 和 `deploy.sh` 的拷贝列表。详见 `src/domain/auto-route/README.md`。
 
 ### 归档代码 (`src/Archive/`)
 
