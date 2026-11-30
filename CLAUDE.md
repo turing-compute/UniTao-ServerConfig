@@ -41,6 +41,8 @@ python3 src/domain/auto-route/unitao_auto_routes.py --path <routes.json> --once 
 sudo src/domain/auto-route/install.sh --install-dir <安装目录> --routes <routes.json>   # 首次安装
 sudo src/domain/auto-route/install.sh                                                  # 更新，沿用原目录/routes.json/interval
 src/domain/auto-route/deploy.sh <vm_ip> [ssh_user] [--install-dir <目录>] [--routes <routes.json>]
+# Windows（管理员 PowerShell）：用 WinSW 注册为服务，参数与 install.sh 对应
+powershell -ExecutionPolicy Bypass -File src\domain\auto-route\install.ps1 -InstallDir C:\unitao\auto-route -Routes <routes.json>
 ```
 
 此仓库中**没有测试、没有 lint 配置、也没有构建步骤**。
@@ -117,10 +119,12 @@ src/domain/auto-route/deploy.sh <vm_ip> [ssh_user] [--install-dir <目录>] [--r
 - **`auto-route/unitao_auto_routes.py`** — 常驻进程，让 main 路由表符合 `routes.json`（`{"routes": [{"destination", "gateway", "dev", "metric"}]}`，`destination` 可为 `default`，`gateway`/`dev` 至少一个）。
   - 调和：没有 `gateway`/`dev`/`metric` 完全一致的路由 → `ip route replace`；同目的地、metric 更小且不一致的路由会抢走流量 → `ip route del`（`routes.json` 中另一条同目的地条目要的除外）；metric 更大的同目的地路由和未列出的目的地不动。
   - 触发：启动时；`ip monitor route link` 有输出时（不解析内容，`--debounce` 去抖后做完整检查，自身改动引发的事件再查一次即收敛）；每 `--interval` 秒兜底（默认 300，覆盖丢事件和 `routes.json` 修改）。`ip monitor` 退出会自动重启并补查。`--no-monitor` 退回纯轮询。
-  - 每次检查重新读取 `routes.json`，坏文件沿用上次成功加载的配置；同一错误只记一次日志。
+  - 每次检查重新读取 `routes.json`（容忍 BOM），坏文件沿用上次成功加载的配置；同一错误只记一次日志。
+  - 平台后端：`Reconciler` 是公共部分，`LinuxReconciler` 用 `ip`；`WindowsReconciler`（`sys.platform == "win32"`）用 PowerShell NetTCPIP cmdlet（`run_ps()`：`-EncodedCommand` 传脚本，强制 UTF-8 输出，结果包成一行 JSON），每次检查开始读一次整张表（`WinTable`），每个改动同步更新快照。`dev` 即 `InterfaceAlias`；无 `dev` 时取包含 `gateway` 的最长直连网段的接口；冲突按 路由 metric + 接口 metric 判断，同 metric 不一致的也删；只写 ActiveStore。监听用 ctypes 调 `NotifyRouteChange2`/`NotifyIpInterfaceChange`（`WinRouteMonitor`）。主循环用 `wait_event()` 分段等待，Windows 上也能及时响应 Ctrl+C（WinSW 停服务发 Ctrl+C）。
 - **`auto-route/install.sh`** — 本机安装/更新/卸载（root）。脚本、`routes.json`、unit 文件都放在 `--install-dir`，unit 用 `systemctl link` 注册为 `unitao-auto-routes.service`。`--install-dir`、`--interval` 省略时从已注册 unit 的 `ExecStart` 找回原值（首次安装必须给 `--install-dir`）；`--routes` 先 dry-run 校验再覆盖，不给则保留已有 `routes.json`。兼容旧布局（unit 直接写在 `/etc/systemd/system/`）。
 - **`auto-route/deploy.sh`** — 通过 SSH 拷文件到 VM 临时目录并 `sudo` 运行 `install.sh`。
-- 新增 auto-route 文件时，要同时加进 `install.sh` 和 `deploy.sh` 的拷贝列表。详见 `src/domain/auto-route/README.md`。
+- **`auto-route/install.ps1`** — Windows 版 `install.sh`（管理员，PowerShell 5.1 兼容，文件须为 UTF-8 BOM + CRLF，否则 5.1 按 GBK 读中文）。用 WinSW 注册服务 `unitao-auto-routes`：`winsw.json` 定义 WinSW 的 version/url/sha256（不进仓库，下载或 `-WinSW` 本地文件，SHA256 不符则中止；安装目录里已有且一致就沿用），由 `example/unitao-auto-routes.xml` 模板生成配置。`-InstallDir`/`-Interval`/`-Python` 省略时从已注册服务的 ImagePath 和 WinSW 配置找回；去掉安装目录继承的权限（服务以 SYSTEM 运行脚本）；复制的文件统一 `Unblock-File`。
+- 新增 auto-route 文件时，要同时加进 `install.sh` 和 `deploy.sh` 的拷贝列表（Windows 用到的文件还要加进 `install.ps1`）。详见 `src/domain/auto-route/README.md`。
 
 ### 归档代码 (`src/Archive/`)
 
