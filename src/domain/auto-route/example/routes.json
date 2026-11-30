@@ -1,13 +1,18 @@
 {
   "routes": [
     {
-      "destination": "192.168.10.0/24",
-      "gateway": "192.168.1.1"
+      "gateway": "192.168.1.1",
+      "destinations": ["10.0.0.0/8", "172.16.0.0/12"]
     },
     {
-      "destination": "10.0.0.0/8",
+      "gateway": "192.168.2.1",
+      "destinations": ["10.0.0.0/8", "172.16.0.0/12"]
+    },
+    {
+      "destination": "192.168.10.0/24",
       "gateway": "192.168.1.1",
-      "dev": "eth0"
+      "dev": "eth0",
+      "metric": 50
     }
   ]
 }

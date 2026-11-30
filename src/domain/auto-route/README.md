@@ -14,7 +14,7 @@
 | `install.ps1` | Windows 上安装 / 更新 / 卸载服务（需管理员） |
 | `winsw.json` | `install.ps1` 使用的 WinSW 版本、下载链接和 SHA256 |
 | `python.json` | 找不到 Python 时 `install.ps1` 用 winget 安装的版本（`wingetId`） |
-| `example/routes.json` | 路由文件示例 |
+| `example/routes.json` | 路由文件示例：按网关分组的两个子网（路由组）和一条单独写的路由 |
 | `example/unitao-auto-routes.service` | systemd unit 模板（`{auto-route-dir}` 由 `install.sh` 替换） |
 | `example/unitao-auto-routes.xml` | WinSW 配置模板（`{python}`、`{auto-route-dir}` 由 `install.ps1` 替换） |
 
