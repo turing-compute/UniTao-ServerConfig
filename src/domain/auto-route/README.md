@@ -53,24 +53,63 @@
 | `metric` | 否 | 非负整数，默认 0 |
 
 - `gateway` 和 `dev` 至少填一个。
-- 同一 `destination` + `metric` 不能重复；同一目的地不同 metric 可以并存（主备路由）。
+- 完全相同的条目不能重复；同一目的地可以写多条：不同 metric 并存（主备路由），或不同 `gateway`（按子网选路由，见下）。
+
+### 路由组
+
+多个目的地走同一个网关时，用 `destinations`（数组）代替 `destination`，`gateway` / `dev` / `metric` 只写一次，组内各目的地共用：
+
+```json
+{ "gateway": "192.168.2.1", "metric": 10, "destinations": ["10.0.0.0/8", "172.16.0.0/12", "100.64.0.0/10"] }
+```
+
+路由组只是写法上的简化，读取时展开成多条普通路由，和逐条写完全等价；两种写法可以在同一个文件里混用。`destination` 和 `destinations` 只能有一个，`destinations` 不能为空。
 - 启动时配置不合法直接退出；运行中改坏了，记一条错误并继续用上次成功加载的配置。
+
+## 按子网选路由
+
+机器在不同网络之间移动（例如笔记本在家和在公司）时，同一目的地可以按所在子网走不同网关。按网关写路由组最方便：
+
+```json
+{
+  "routes": [
+    { "gateway": "192.168.2.1", "destinations": ["10.0.0.0/8", "172.16.0.0/12"] },
+    { "gateway": "192.168.3.1", "destinations": ["10.0.0.0/8", "172.16.0.0/12"] }
+  ]
+}
+```
+
+每次检查先决定哪些条目**生效**：
+
+- 有 `gateway` 的条目，只有 `gateway` 落在本机某个地址的网段内才生效（写了 `dev` 则必须是 `dev` 上的地址）。
+  看的是网卡地址（如 `192.168.2.86/24`），不是直连路由：全隧道 VPN 的 `0.0.0.0/1` 之类会包含所有网关。
+- 只有 `dev` 没有 `gateway` 的条目总是生效。
+- 生效的条目中，`destination` + `metric` 相同的只有排在前面的那条生效（例如同时连着两个子网）。
+- **不生效**的条目，如果系统里还有和它完全一致的路由（例如离开那个子网前加的），会被删除；生效的条目要的路由除外。
+
+上例中机器在 `192.168.2.x` 时用第一组，在 `192.168.3.x` 时用第二组，两个都不在时都不生效。同一组的路由网关相同，总是一起生效或不生效。
+启动时和生效状态变化时按组记日志，一组一行，例如：
+
+```
+生效: 网关 192.168.3.1 metric 0: 10.0.0.0/8, 172.16.0.0/12
+不生效（网关 192.168.2.1 不在本机任何地址网段内）: 网关 192.168.2.1 metric 0: 10.0.0.0/8, 172.16.0.0/12
+```
 
 ## 调和规则
 
-只处理 main 路由表中 `routes.json` 列出的目的地，对每条路由：
+只处理 main 路由表中 `routes.json` 列出的目的地，对每条生效的路由：
 
 1. 没有 `gateway` / `dev` / `metric` 都一致的路由 → `ip route replace` 补齐，或把同 metric 但不对的那条改正。
 2. 同目的地、metric **更小**（优先级更高）且不一致的路由会抢走流量 → `ip route del` 删除。
-   `routes.json` 中另一条同目的地条目要的路由除外。
+   `routes.json` 中另一条生效的同目的地条目要的路由除外。
 3. 同目的地、metric **更大**的路由不影响实际选路 → 保留（例如 DHCP 装的备用路由）。
-4. `routes.json` 中没有的目的地一律不管，**不会删除**。
+4. `routes.json` 中没有的目的地一律不管，**不会删除**。不生效的条目留下的路由按上一节删除。
 
 ## 什么时候检查
 
 - 启动时检查一次。
-- `ip monitor route link` 报告路由或网卡变化时：等待 `--debounce` 秒合并一批事件后检查。
-  监听 link 事件是为了网卡重新出现时，立即补上之前因网卡不存在而失败的路由。
+- `ip monitor route link address` 报告路由、网卡或地址变化时：等待 `--debounce` 秒合并一批事件后检查。
+  监听 link 事件是为了网卡重新出现时，立即补上之前因网卡不存在而失败的路由；监听 address 事件是为了换网络（地址变化）时立即切换生效的条目。
 - 每 `--interval` 秒兜底检查一次，覆盖 netlink 丢事件、`ip monitor` 重启期间的变化等。
 - `ip monitor` 意外退出时 5 秒后自动重启，并立即补查一次。
 
@@ -195,10 +234,10 @@ WinSW 不放进仓库，`install.ps1` 按 `winsw.json` 下载（或用 `-WinSW` 
 ### 与 Linux 的差别
 
 - `dev` 是网卡别名（`Get-NetAdapter` / `Get-NetIPInterface` 显示的 `InterfaceAlias`，如 `以太网`、`WLAN`）。
-- 没写 `dev` 时，按包含 `gateway` 的最长直连网段确定出接口（和 Windows 自己的选择一致）。开着全隧道 VPN 时，网关可能会落在 VPN 接口上，建议写明 `dev`。
+- 没写 `dev` 时，出接口取地址网段包含 `gateway` 的接口（最长前缀，相同时取接口 metric 小的）。
 - Windows 按**路由 metric + 接口 metric** 选路。`metric` 字段对应路由 metric（`RouteMetric`）；删除冲突路由时比较的是两者之和：同 metric 且不一致的路由删除（对应 Linux 上被 `replace` 掉的那条），和比期望路由“和”更小的路由删除，更大的保留。
 - 路由只写 ActiveStore（`-PolicyStore ActiveStore`），与 Linux 一样重启后不保留，由服务重新补上。
-- 监听用 `NotifyRouteChange2` / `NotifyIpInterfaceChange`，代替 `ip monitor`；接口 metric 变化也会触发检查。
+- 监听用 `NotifyRouteChange2` / `NotifyIpInterfaceChange` / `NotifyUnicastIpAddressChange`，代替 `ip monitor`；接口 metric 和地址变化也会触发检查。
 - 修改 `routes.json` 后想立即生效：`Restart-Service unitao-auto-routes`。
 
 ```powershell
