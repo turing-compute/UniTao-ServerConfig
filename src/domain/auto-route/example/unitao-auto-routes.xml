@@ -1,0 +1,19 @@
+<!--
+  WinSW 服务配置模板。install.ps1 替换 {python} 和 {auto-route-dir}（已做 XML 转义），
+  沿用已有安装的 interval 时替换 "interval 300"，写为安装目录下的 unitao-auto-routes.xml。
+-->
+<service>
+  <id>unitao-auto-routes</id>
+  <name>UniTao auto-route</name>
+  <description>UniTao auto-route: keep static routes in sync with routes.json</description>
+  <executable>{python}</executable>
+  <arguments>-u "{auto-route-dir}\unitao_auto_routes.py" --path "{auto-route-dir}\routes.json" --interval 300</arguments>
+  <env name="PYTHONIOENCODING" value="utf-8"/>
+  <startmode>Automatic</startmode>
+  <onfailure action="restart" delay="10 sec"/>
+  <stoptimeout>15 sec</stoptimeout>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>8</keepFiles>
+  </log>
+</service>

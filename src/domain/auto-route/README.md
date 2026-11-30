@@ -2,7 +2,7 @@
 
 让机器（通常是 VM）上的静态路由始终符合 `routes.json`：缺的补上，错的改正，路由被删或被其他程序改掉后自动恢复。
 
-只依赖 Python 3 标准库和 `ip`（iproute2），可以直接装进 VM 镜像。
+只依赖 Python 3 标准库：Linux 上用 `ip`（iproute2），可以直接装进 VM 镜像；Windows 上用系统自带的 PowerShell（NetTCPIP 模块），由 [WinSW](https://github.com/winsw/winsw) 注册为服务，见 [Windows](#windows)。
 
 ## 文件说明
 
@@ -11,8 +11,11 @@
 | `unitao_auto_routes.py` | 主程序：常驻进程，监听路由变化并调和 |
 | `install.sh` | 在本机安装 / 更新 / 卸载服务（VM 内或制作镜像时运行，需 root） |
 | `deploy.sh` | 通过 SSH 把文件拷到目标 VM 并运行 `install.sh` |
+| `install.ps1` | Windows 上安装 / 更新 / 卸载服务（需管理员） |
+| `winsw.json` | `install.ps1` 使用的 WinSW 版本、下载链接和 SHA256 |
 | `example/routes.json` | 路由文件示例 |
 | `example/unitao-auto-routes.service` | systemd unit 模板（`{auto-route-dir}` 由 `install.sh` 替换） |
+| `example/unitao-auto-routes.xml` | WinSW 配置模板（`{python}`、`{auto-route-dir}` 由 `install.ps1` 替换） |
 
 安装目录没有默认值，由 `install.sh` / `deploy.sh` 的 `--install-dir` 指定。首次安装必填；已安装过时可省略，脚本会从已注册服务的 `ExecStart` 中找回原安装目录，用于更新和卸载。安装后的布局（`<安装目录>` 即 `--install-dir`）：
 
@@ -135,6 +138,74 @@ journalctl -u unitao-auto-routes -f
 ```
 
 日志中 `补齐` / `修复（原为 ...）` / `删除冲突路由` 记录每一次改动；同一个错误（例如网卡不存在）只记一次，恢复后记 `已恢复`。
+
+## Windows
+
+Windows 上同一个 `unitao_auto_routes.py` 自动改用 PowerShell 的 NetTCPIP cmdlet，`routes.json` 格式不变，由 `install.ps1` 用 WinSW 注册为 Windows 服务 `unitao-auto-routes`（LocalSystem，开机自动启动，进程退出 10 秒后重启）。
+
+### 前提
+
+- Windows PowerShell 5.1（Windows 10 / Server 2016 及以后自带）。
+- Python 3.9+，建议安装时选“为所有用户安装”。`install.ps1` 按 `-Python` > 已有安装用的 > `py` 启动器 > PATH 中的 `python` 查找，跳过 Microsoft Store 的 `python.exe` 占位程序。
+  Python 装在用户目录下时会警告：该用户能修改 Python，相当于能以 SYSTEM 身份运行代码。
+- 能访问 GitHub 下载 WinSW；离线时先下载好，用 `-WinSW` 指定。
+
+### 安装
+
+用管理员身份打开 PowerShell。Windows 客户端默认不允许运行脚本，用 `-ExecutionPolicy Bypass` 运行：
+
+```powershell
+cd src\domain\auto-route
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -InstallDir C:\unitao\auto-route -Routes .\my-routes.json
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Routes .\my-routes.json        # 已安装过：沿用原目录更新
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -WinSW D:\WinSW-x64.exe ...     # 离线：使用本地 WinSW
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall                     # 停止并删除服务、脚本和 WinSW，保留 routes.json、日志和已加的路由
+Get-Help .\install.ps1 -Detailed                                                      # 全部参数
+```
+
+参数和 `install.sh` 对应：`-InstallDir`、`-Routes`、`-Interval`、`-Uninstall`，省略时同样沿用已有安装的目录和间隔；另有 `-Python`、`-WinSW`。安装后的布局：
+
+```
+<安装目录>\unitao_auto_routes.py
+<安装目录>\routes.json
+<安装目录>\unitao-auto-routes.exe        # WinSW（改名为服务名）
+<安装目录>\unitao-auto-routes.xml        # WinSW 配置
+<安装目录>\unitao-auto-routes.out.log    # 程序日志（超过 10MB 滚动，保留 8 个）
+```
+
+- 安装目录应**专门用于 auto-route**：服务以 SYSTEM 身份运行目录中的脚本，`install.ps1` 会去掉目录继承的权限，只给 Administrators / SYSTEM 完全控制、Users 读取和执行（安装目录就是源码目录时不改权限，只警告）。
+- 安装目录不能包含 `"` 和 `%`（WinSW 会展开 `%VAR%`）。
+- 复制到安装目录的文件统一执行 `Unblock-File`，去掉从浏览器下载、zip 解压带来的“来自网络”标记。
+  `install.ps1` 自己带这个标记时会被执行策略拦下，所以第一次要用 `-ExecutionPolicy Bypass`，或先 `Unblock-File .\install.ps1`。用 `git clone` 拿到的文件没有这个标记。
+
+### WinSW 版本
+
+WinSW 不放进仓库，`install.ps1` 按 `winsw.json` 下载（或用 `-WinSW` 指定的本地文件），校验 SHA256，不一致则中止：
+
+```json
+{
+  "version": "2.14.2",
+  "url": "https://github.com/winsw/winsw/releases/download/v2.14.2/WinSW-x64.exe",
+  "sha256": "77bc980a..."
+}
+```
+
+升级时改这三个字段（SHA256 可在 GitHub Release 页面的 asset 旁查看，或下载后 `Get-FileHash`），再运行一次 `install.ps1`：安装目录里的 WinSW 与 `winsw.json` 的 SHA256 不一致时会自动下载新版本，先校验再停服务替换。一致则沿用，不重复下载。
+
+### 与 Linux 的差别
+
+- `dev` 是网卡别名（`Get-NetAdapter` / `Get-NetIPInterface` 显示的 `InterfaceAlias`，如 `以太网`、`WLAN`）。
+- 没写 `dev` 时，按包含 `gateway` 的最长直连网段确定出接口（和 Windows 自己的选择一致）。开着全隧道 VPN 时，网关可能会落在 VPN 接口上，建议写明 `dev`。
+- Windows 按**路由 metric + 接口 metric** 选路。`metric` 字段对应路由 metric（`RouteMetric`）；删除冲突路由时比较的是两者之和：同 metric 且不一致的路由删除（对应 Linux 上被 `replace` 掉的那条），和比期望路由“和”更小的路由删除，更大的保留。
+- 路由只写 ActiveStore（`-PolicyStore ActiveStore`），与 Linux 一样重启后不保留，由服务重新补上。
+- 监听用 `NotifyRouteChange2` / `NotifyIpInterfaceChange`，代替 `ip monitor`；接口 metric 变化也会触发检查。
+- 修改 `routes.json` 后想立即生效：`Restart-Service unitao-auto-routes`。
+
+```powershell
+Get-Service unitao-auto-routes
+Get-Content C:\unitao\auto-route\unitao-auto-routes.out.log -Wait -Tail 20
+python C:\unitao\auto-route\unitao_auto_routes.py --path .\my-routes.json --once --dry-run   # 打印将要执行的 PowerShell 命令
+```
 
 ## 注意事项
 
