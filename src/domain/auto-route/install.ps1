@@ -6,7 +6,8 @@
     Windows 版的 install.sh，用 WinSW 把 unitao_auto_routes.py 注册为 Windows 服务 unitao-auto-routes。
 
     步骤:
-      1. 找到 Python 3.9+（-Python > 已有安装用的 > py 启动器 > PATH 中的 python）
+      1. 找到 Python 3.9+（-Python > 已有安装用的 > py 启动器 > PATH 中的 python > Program Files 下的）；
+         都没有时用 winget 为所有用户安装 python.json 中的 wingetId
       2. 安装 unitao_auto_routes.py 到 -InstallDir 并检查语法；收紧目录权限（只有管理员和 SYSTEM 可写）
       3. 安装 routes.json：指定 -Routes 时先校验再覆盖；否则保留已有的，没有则写入空列表
       4. 用 --once --dry-run 校验配置，打印将要做的改动
@@ -32,7 +33,7 @@
     兜底检查间隔秒数（不指定则沿用已有安装的值，首次安装为模板中的 300）。
 
 .PARAMETER Python
-    python.exe 路径（不指定则沿用已有安装用的，首次安装自动查找）。
+    python.exe 路径（不指定则沿用已有安装用的，首次安装自动查找；找不到时用 winget 安装 python.json 中的版本）。
 
 .PARAMETER WinSW
     本地的 WinSW-x64.exe（离线安装用，不指定则按 winsw.json 下载）。同样校验 winsw.json 中的 SHA256。
@@ -68,6 +69,7 @@ $ScriptName  = 'unitao_auto_routes.py'
 $ServiceName = 'unitao-auto-routes'
 $XmlTemplate = Join-Path $SrcDir "example\$ServiceName.xml"
 $WinSWInfo   = Join-Path $SrcDir 'winsw.json'
+$PythonInfo  = Join-Path $SrcDir 'python.json'
 $Utf8NoBom   = New-Object System.Text.UTF8Encoding $false
 
 function Die([string]$Message) {
@@ -146,6 +148,13 @@ function Resolve-Python([string]$Explicit, [string]$Previous) {
         if ($p) { return $p }
         Write-Warning "已有安装使用的 Python 不可用了: $Previous，重新查找"
     }
+    $p = Find-Python
+    if ($p) { return $p }
+    return (Install-Python)
+}
+
+# 在本机查找 Python 3.9+，找不到返回 $null
+function Find-Python {
     if (Get-Command py -CommandType Application -ErrorAction SilentlyContinue) {
         $p = Test-Python 'py'
         if ($p) { return $p }
@@ -155,7 +164,34 @@ function Resolve-Python([string]$Explicit, [string]$Previous) {
         $p = Test-Python $c.Source
         if ($p) { return $p }
     }
-    Die '找不到 Python 3.9+。请安装 Python（建议选“为所有用户安装”）后重试，或用 -Python 指定 python.exe'
+    # 为所有用户安装但没加进 PATH 的（C:\Program Files\Python313 等），新版本优先
+    $dirs = @(Get-ChildItem -Path "$env:ProgramFiles\Python3*" -Directory -ErrorAction SilentlyContinue |
+        Sort-Object { [int]($_.Name -replace '\D', '') } -Descending)
+    foreach ($d in $dirs) {
+        $p = Test-Python (Join-Path $d.FullName 'python.exe')
+        if ($p) { return $p }
+    }
+    return $null
+}
+
+# 用 winget 为所有用户安装 python.json 中的 Python，返回安装后的 python.exe
+function Install-Python {
+    $manual = '请安装 Python 3.9+（建议选“为所有用户安装”）后重试，或用 -Python 指定 python.exe'
+    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+        Die "找不到 Python 3.9+，也没有 winget 可以自动安装。$manual"
+    }
+    $info = Get-Content -LiteralPath $PythonInfo -Raw -Encoding UTF8 | ConvertFrom-Json
+    if (-not $info.wingetId) { Die "$PythonInfo 缺少 wingetId" }
+    Write-Host "  没有找到 Python 3.9+，用 winget 为所有用户安装 $($info.wingetId) ..."
+    $rc = Invoke-Native 'winget' @('install', '--exact', '--id', $info.wingetId, '--scope', 'machine',
+        '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+    # 安装程序改的 PATH 只对新进程生效，重新读一遍；winget 的退出码不可靠（已安装等情况也非 0），以能否找到为准
+    $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' +
+        [Environment]::GetEnvironmentVariable('Path', 'User')
+    $p = Find-Python
+    if (-not $p) { Die "winget 安装 $($info.wingetId) 后仍找不到 Python（winget 退出码 $rc）。$manual" }
+    Write-Host "  已安装"
+    return $p
 }
 
 function Get-Sha256([string]$Path) {

@@ -13,6 +13,7 @@
 | `deploy.sh` | 通过 SSH 把文件拷到目标 VM 并运行 `install.sh` |
 | `install.ps1` | Windows 上安装 / 更新 / 卸载服务（需管理员） |
 | `winsw.json` | `install.ps1` 使用的 WinSW 版本、下载链接和 SHA256 |
+| `python.json` | 找不到 Python 时 `install.ps1` 用 winget 安装的版本（`wingetId`） |
 | `example/routes.json` | 路由文件示例 |
 | `example/unitao-auto-routes.service` | systemd unit 模板（`{auto-route-dir}` 由 `install.sh` 替换） |
 | `example/unitao-auto-routes.xml` | WinSW 配置模板（`{python}`、`{auto-route-dir}` 由 `install.ps1` 替换） |
@@ -185,7 +186,9 @@ Windows 上同一个 `unitao_auto_routes.py` 自动改用 PowerShell 的 NetTCPI
 ### 前提
 
 - Windows PowerShell 5.1（Windows 10 / Server 2016 及以后自带）。
-- Python 3.9+，建议安装时选“为所有用户安装”。`install.ps1` 按 `-Python` > 已有安装用的 > `py` 启动器 > PATH 中的 `python` 查找，跳过 Microsoft Store 的 `python.exe` 占位程序。
+- Python 3.9+。`install.ps1` 按 `-Python` > 已有安装用的 > `py` 启动器 > PATH 中的 `python` > `C:\Program Files\Python3*` 查找，跳过 Microsoft Store 的 `python.exe` 占位程序。
+  **都找不到时自动用 winget 为所有用户安装** `python.json` 中的版本（`winget install --exact --id <wingetId> --scope machine --silent`）；没有 winget 时报错，需手动安装。
+  升级自动安装的版本时改 `python.json` 的 `wingetId`（如 `Python.Python.3.14`）。已经能找到 Python 时不会再安装，已有安装也继续沿用原来的 Python，换版本用 `-Python` 指定。
   Python 装在用户目录下时会警告：该用户能修改 Python，相当于能以 SYSTEM 身份运行代码。
 - 能访问 GitHub 下载 WinSW；离线时先下载好，用 `-WinSW` 指定。
 
