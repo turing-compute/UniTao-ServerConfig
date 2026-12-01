@@ -249,6 +249,9 @@ if ($Uninstall) {
     if (Test-Path -LiteralPath $cache) { Remove-Item -LiteralPath $cache -Recurse -Force }
     Write-Host '  服务、脚本和 WinSW 已删除。'
     if (Test-Path -LiteralPath $RoutesPath) { Write-Host "  保留了 $RoutesPath，不需要可手动删除。" }
+    # 记录了 auto-route 加过的路由：重新安装后，从 routes.json 删掉的条目对应的路由仍能被清理
+    $statePath = Join-Path $InstallDir 'routes.current.json'
+    if (Test-Path -LiteralPath $statePath) { Write-Host "  保留了 $statePath（auto-route 加过的路由记录）。" }
     Write-Host "  日志（$ServiceName.*.log）保留在 $InstallDir。"
     Write-Host '  注意：已添加的路由不会被删除。'
     exit 0

@@ -14,7 +14,7 @@
 | `install.ps1` | Windows 上安装 / 更新 / 卸载服务（需管理员） |
 | `winsw.json` | `install.ps1` 使用的 WinSW 版本、下载链接和 SHA256 |
 | `python.json` | 找不到 Python 时 `install.ps1` 用 winget 安装的版本（`wingetId`） |
-| `example/routes.json` | 路由文件示例：按网关分组的两个子网（路由组）和一条单独写的路由 |
+| `example/routes.json` | 路由文件示例：按网关分组的两个子网（路由组）和一条单独写的路由，都带 `description` |
 | `example/unitao-auto-routes.service` | systemd unit 模板（`{auto-route-dir}` 由 `install.sh` 替换） |
 | `example/unitao-auto-routes.xml` | WinSW 配置模板（`{python}`、`{auto-route-dir}` 由 `install.ps1` 替换） |
 
@@ -23,6 +23,7 @@
 ```
 <安装目录>/unitao_auto_routes.py
 <安装目录>/routes.json
+<安装目录>/routes.current.json                     # auto-route 加过的路由记录（程序维护）
 <安装目录>/unitao-auto-routes.service              # unit 文件本体
 /etc/systemd/system/unitao-auto-routes.service    # systemctl link 生成的符号链接
 ```
@@ -52,17 +53,20 @@
 | `gateway` | 否 | 下一跳，IP 版本须与 `destination` 一致 |
 | `dev` | 否 | 出接口；不填时不检查接口 |
 | `metric` | 否 | 非负整数，默认 0 |
+| `description` | 否 | 说明路由的用途（字符串）。只用于日志和 `routes.current.json`，不参与路由比较，只改它不会触发任何路由改动 |
 
 - `gateway` 和 `dev` 至少填一个。
 - 完全相同的条目不能重复；同一目的地可以写多条：不同 metric 并存（主备路由），或不同 `gateway`（按子网选路由，见下）。
 
 ### 路由组
 
-多个目的地走同一个网关时，用 `destinations`（数组）代替 `destination`，`gateway` / `dev` / `metric` 只写一次，组内各目的地共用：
+多个目的地走同一个网关时，用 `destinations`（数组）代替 `destination`，`gateway` / `dev` / `metric` / `description` 只写一次，组内各目的地共用：
 
 ```json
-{ "gateway": "192.168.2.1", "metric": 10, "destinations": ["10.0.0.0/8", "172.16.0.0/12", "100.64.0.0/10"] }
+{ "description": "公司内网", "gateway": "192.168.2.1", "metric": 10, "destinations": ["10.0.0.0/8", "172.16.0.0/12", "100.64.0.0/10"] }
 ```
+
+按用途分组时，同一网关可以写多个组，各写各的 `description`，日志里也分开显示（同一网关下不能有重复的目的地）。
 
 路由组只是写法上的简化，读取时展开成多条普通路由，和逐条写完全等价；两种写法可以在同一个文件里混用。`destination` 和 `destinations` 只能有一个，`destinations` 不能为空。
 - 启动时配置不合法直接退出；运行中改坏了，记一条错误并继续用上次成功加载的配置。
@@ -89,11 +93,11 @@
 - **不生效**的条目，如果系统里还有和它完全一致的路由（例如离开那个子网前加的），会被删除；生效的条目要的路由除外。
 
 上例中机器在 `192.168.2.x` 时用第一组，在 `192.168.3.x` 时用第二组，两个都不在时都不生效。同一组的路由网关相同，总是一起生效或不生效。
-启动时和生效状态变化时按组记日志，一组一行，例如：
+启动时和生效状态变化时按组记日志（按 `description` / `gateway` / `dev` / `metric` 分组），一组一行，例如：
 
 ```
-生效: 网关 192.168.3.1 metric 0: 10.0.0.0/8, 172.16.0.0/12
-不生效（网关 192.168.2.1 不在本机任何地址网段内）: 网关 192.168.2.1 metric 0: 10.0.0.0/8, 172.16.0.0/12
+生效: [公司内网] 网关 192.168.3.1 metric 0: 10.0.0.0/8, 172.16.0.0/12
+不生效（网关 192.168.2.1 不在本机任何地址网段内）: [家里内网] 网关 192.168.2.1 metric 0: 10.0.0.0/8, 172.16.0.0/12
 ```
 
 ## 调和规则
@@ -104,7 +108,18 @@
 2. 同目的地、metric **更小**（优先级更高）且不一致的路由会抢走流量 → `ip route del` 删除。
    `routes.json` 中另一条生效的同目的地条目要的路由除外。
 3. 同目的地、metric **更大**的路由不影响实际选路 → 保留（例如 DHCP 装的备用路由）。
-4. `routes.json` 中没有的目的地一律不管，**不会删除**。不生效的条目留下的路由按上一节删除。
+4. `routes.json` 中没有的目的地不管；只有 auto-route 自己加过、后来从 `routes.json` 删掉的路由会被删除（见下节）。不生效的条目留下的路由按上一节删除。
+
+## 删除条目：routes.current.json
+
+auto-route **添加或修复过**的路由记录在 `routes.json` 旁边的 `routes.current.json`（文件名由 `--path` 推出：`<名字>.json` → `<名字>.current.json`），格式和 `routes.json` 相同，由程序维护，不要手动编辑。
+
+- 某条记录在 `routes.json` 中已经没有了 → 删除系统中与它完全一致的路由，再去掉这条记录（另一条生效的条目正好要这条路由时保留）。删除失败时保留记录，下次检查再试。
+- 只记录 auto-route 自己加过或改过的路由。条目列出时系统里已经有完全一致的路由（例如 DHCP 装的），不记录，从 `routes.json` 删掉后也不会去删它。
+- 首次运行（没有这个文件，例如从旧版本升级）时，把当前已存在的生效路由都记下来，旧版本加的路由同样纳入管理。
+- 文件读不出来时记一条错误，当作没有记录（本次不会因为它删除任何路由），检查结束后重写。
+- `--dry-run` 只读取，不写入；会打印将要删除的路由。
+- 卸载时保留这个文件，重新安装后仍能清理。
 
 ## 什么时候检查
 
@@ -210,6 +225,7 @@ Get-Help .\install.ps1 -Detailed                                                
 ```
 <安装目录>\unitao_auto_routes.py
 <安装目录>\routes.json
+<安装目录>\routes.current.json           # auto-route 加过的路由记录（程序维护）
 <安装目录>\unitao-auto-routes.exe        # WinSW（改名为服务名）
 <安装目录>\unitao-auto-routes.xml        # WinSW 配置
 <安装目录>\unitao-auto-routes.out.log    # 程序日志（超过 10MB 滚动，保留 8 个）
@@ -253,4 +269,4 @@ python C:\unitao\auto-route\unitao_auto_routes.py --path .\my-routes.json --once
 
 - **DHCP 默认路由来回抢**：如果配置的 default 路由 metric 比 DHCP 装的大，程序会删掉 DHCP 那条，DHCP 续租或 NetworkManager 又会装回来，两边反复改。这种情况把配置的 metric 设得比 DHCP 的小即可，DHCP 那条会作为 metric 更大的备用路由保留。
 - 只管 main 路由表，不支持策略路由表和多路径（ECMP）路由。
-- 卸载服务不会删除已添加的路由。
+- 卸载服务不会删除已添加的路由。要清理，先从 `routes.json` 删掉条目、等服务删除路由后再卸载，或手动 `ip route del`。

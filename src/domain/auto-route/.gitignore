@@ -1,0 +1,3 @@
+# auto-route 运行时写的路由记录（routes.json -> routes.current.json）
+*.current.json
+*.current.json.tmp
