@@ -1,14 +1,17 @@
 {
   "routes": [
     {
+      "description": "家里：内网经 VPN VM",
       "gateway": "192.168.1.1",
       "destinations": ["10.0.0.0/8", "172.16.0.0/12"]
     },
     {
+      "description": "公司：内网经公司网关",
       "gateway": "192.168.2.1",
       "destinations": ["10.0.0.0/8", "172.16.0.0/12"]
     },
     {
+      "description": "实验室网段",
       "destination": "192.168.10.0/24",
       "gateway": "192.168.1.1",
       "dev": "eth0",

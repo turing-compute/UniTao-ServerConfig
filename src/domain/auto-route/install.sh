@@ -110,6 +110,8 @@ if [[ $UNINSTALL -eq 1 ]]; then
     rm -rf "${INSTALL_DIR}/__pycache__"
     echo "  服务和脚本已删除。"
     [[ -f "$ROUTES_PATH" ]] && echo "  保留了 ${ROUTES_PATH}，不需要可手动删除。"
+    # 记录了 auto-route 加过的路由：重新安装后，从 routes.json 删掉的条目对应的路由仍能被清理
+    [[ -f "${INSTALL_DIR}/routes.current.json" ]] && echo "  保留了 ${INSTALL_DIR}/routes.current.json（auto-route 加过的路由记录）。"
     echo "  注意：已添加的路由不会被删除。"
     exit 0
 fi

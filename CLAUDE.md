@@ -116,8 +116,9 @@ powershell -ExecutionPolicy Bypass -File src\domain\auto-route\install.ps1 -Inst
 
 装进 VM（或 VM 镜像）里运行的专用工具，不是在 KVM 主机上管理实体的组件：只依赖 Python 标准库和系统命令，不使用 `src/shared/` 的 `Util`/`Log`，也不走 `runpy.sh`。目前有 `wireguard/`（WireGuard mesh agent）和 `auto-route/`。
 
-- **`auto-route/unitao_auto_routes.py`** — 常驻进程，让 main 路由表符合 `routes.json`（`{"routes": [{"destination", "gateway", "dev", "metric"}]}`，`destination` 可为 `default`，`gateway`/`dev` 至少一个）。路由组：用 `destinations` 数组代替 `destination`，共用 `gateway`/`dev`/`metric`，`expand_group()` 读取时展开成普通条目。
-  - 按子网选路由：先选出生效的条目（`split_active()`）——有 `gateway` 的条目仅当 `gateway` 落在本机某地址的网段内（有 `dev` 则须是 `dev` 上的地址；看地址不看直连路由，因为全隧道 VPN 的 `0.0.0.0/1` 包含一切）才生效，同 `destination`+`metric` 只有排在前面的一条生效；不生效条目留下的完全一致的路由删除（`cleanup_one()`，生效条目要的除外）。同目的地可写多条不同网关，完全相同的条目才算重复。生效状态按 `RouteSpec.group()`（gateway/dev/metric）分组记日志，启动时和变化时各一行。
+- **`auto-route/unitao_auto_routes.py`** — 常驻进程，让 main 路由表符合 `routes.json`（`{"routes": [{"destination", "gateway", "dev", "metric"}]}`，`destination` 可为 `default`，`gateway`/`dev` 至少一个）。路由组：用 `destinations` 数组代替 `destination`，共用 `gateway`/`dev`/`metric`/`description`，`expand_group()` 读取时展开成普通条目。可选 `description`（字符串）只用于日志分组（`RouteSpec.group()`）和 `routes.current.json`，不参与 `describe()`/路由比较。
+  - 按子网选路由：先选出生效的条目（`split_active()`）——有 `gateway` 的条目仅当 `gateway` 落在本机某地址的网段内（有 `dev` 则须是 `dev` 上的地址；看地址不看直连路由，因为全隧道 VPN 的 `0.0.0.0/1` 包含一切）才生效，同 `destination`+`metric` 只有排在前面的一条生效；不生效条目留下的完全一致的路由删除（`cleanup_one()`，生效条目要的除外）。同目的地可写多条不同网关，完全相同的条目才算重复。生效状态按 `RouteSpec.group()`（description/gateway/dev/metric）分组记日志，启动时和变化时各一行。
+  - `routes.current.json`（`--path` 旁边，`<名字>.current.json`）：记录 auto-route 添加或修复过的路由（`reconcile_one()` 返回 True 时；首次运行没有该文件时记下已存在的生效路由）。记录不在 `routes.json` 中了 → `cleanup_one()` 删除完全一致的路由，成功才去掉记录。读不出来当作空记录并在检查后重写；dry-run 不写；临时文件 + `os.replace` 写入。卸载时保留。
   - 调和（生效的条目）：没有 `gateway`/`dev`/`metric` 完全一致的路由 → `ip route replace`；同目的地、metric 更小且不一致的路由会抢走流量 → `ip route del`（`routes.json` 中另一条生效的同目的地条目要的除外）；metric 更大的同目的地路由和未列出的目的地不动。
   - 触发：启动时；`ip monitor route link address` 有输出时（不解析内容，`--debounce` 去抖后做完整检查，自身改动引发的事件再查一次即收敛）；每 `--interval` 秒兜底（默认 300，覆盖丢事件和 `routes.json` 修改）。`ip monitor` 退出会自动重启并补查。`--no-monitor` 退回纯轮询。
   - 每次检查重新读取 `routes.json`（容忍 BOM），坏文件沿用上次成功加载的配置；同一错误只记一次日志。
