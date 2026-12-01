@@ -17,10 +17,10 @@
   - 不生效的条目，如果系统里还有与它完全一致的路由（例如离开那个子网前加的），删除；
     生效的条目要的路由除外。
 
-auto-route 添加或修复过的路由记录在 routes.json 旁边的 routes.current.json（文件名由 --path 推出：
-<名字>.json -> <名字>.current.json）。条目从 routes.json 中删掉后，系统里与该记录完全一致的路由
-也删除（生效的条目要的除外）。首次运行（没有这个文件）时把当前已存在的生效路由都记下来。
-dry-run 只读取不写入。
+auto-route 管理的路由记录在 routes.json 旁边的 routes.current.json（文件名由 --path 推出：
+<名字>.json -> <名字>.current.json）：写进 routes.json 的条目，生效且路由已落实（无论是 auto-route
+加的还是原本就有）就记下来。条目从 routes.json 中删掉后，系统里与该记录完全一致的路由也删除
+（生效的条目要的除外）。dry-run 只读取不写入。
 
 对每条生效的路由：
   1. 用 `ip -j route show exact <dest> table main` 查询当前同目的地的路由。
@@ -282,10 +282,9 @@ class Reconciler:
         self.subnets: list[dict] = []          # 本机地址网段 [{"network", "dev", ...}]，由 begin_check 填写
         self.last_errors: dict[str, str] = {}  # 同一错误只记一次，避免每个周期刷日志
         self.last_state: dict[str, str] = {}   # 条目 -> 不生效的原因（生效为 ""），状态变化时才记日志
-        # auto-route 添加或修复过的路由（describe -> RouteSpec），持久化在 routes.current.json
+        # auto-route 管理的路由（describe -> RouteSpec），持久化在 routes.current.json
         self.state_path = path.with_name(f"{path.stem}.current.json")
         self.managed: dict[str, RouteSpec] | None = None   # 第一次检查时读取
-        self.seed = False                                  # 没有状态文件：首次运行，记下已存在的生效路由
         self.state_dirty = False                           # 状态文件损坏：本次检查结束后重写
 
     def reload(self) -> None:
@@ -320,8 +319,8 @@ class Reconciler:
         """每次检查开始时调用一次：填写 self.subnets（Windows 还在这里读取整张路由表）。"""
         raise NotImplementedError
 
-    def reconcile_one(self, spec: RouteSpec) -> bool:
-        """让生效的条目落实到路由表；添加或修复了这条路由时返回 True。"""
+    def reconcile_one(self, spec: RouteSpec) -> None:
+        """让生效的条目落实到路由表。"""
         raise NotImplementedError
 
     def cleanup_one(self, spec: RouteSpec, action: str = "删除不生效的路由") -> None:
@@ -329,10 +328,9 @@ class Reconciler:
         raise NotImplementedError
 
     def load_state(self) -> None:
-        """读取 routes.current.json。不存在：首次运行；读不出来：当作空记录，本次不删任何路由。"""
+        """读取 routes.current.json。不存在：没有记录；读不出来：当作空记录，本次不删任何路由。"""
         self.managed = {}
         if not self.state_path.exists():
-            self.seed = True
             return
         try:
             data = json.loads(self.state_path.read_text(encoding="utf-8-sig"))
@@ -353,7 +351,7 @@ class Reconciler:
             self.managed[spec.describe()] = spec
 
     def save_state(self) -> None:
-        data = {"comment": "auto-route 添加或修复过的路由，由程序维护，请勿手动编辑",
+        data = {"comment": "auto-route 管理的路由，由程序维护，请勿手动编辑",
                 "routes": [spec.to_raw() for spec in self.managed.values()]}
         tmp = self.state_path.with_name(self.state_path.name + ".tmp")
         try:
@@ -423,8 +421,9 @@ class Reconciler:
         ok = True
         for spec in self.active:
             try:
-                if self.reconcile_one(spec) or self.seed:
-                    self.managed[spec.describe()] = spec
+                self.reconcile_one(spec)
+                # 写进 routes.json、生效且已落实的路由都归 auto-route 管（不管原来是谁加的）
+                self.managed[spec.describe()] = spec
                 self._clear(spec.describe())
             except (RuntimeError, json.JSONDecodeError, OSError) as e:
                 self._report(spec.describe(), f"{spec.describe()}: {e}")
@@ -456,7 +455,6 @@ class Reconciler:
                 ok = False
 
         if not self.dry_run:
-            self.seed = False
             current = {name: spec.to_raw() for name, spec in self.managed.items()}
             if current != recorded or self.state_dirty:
                 self.save_state()
@@ -486,14 +484,12 @@ class LinuxReconciler(Reconciler):
         args += ["metric", str(entry_metric(e)), "table", "main"]
         self._ip_change(args, action)
 
-    def reconcile_one(self, spec: RouteSpec) -> bool:
+    def reconcile_one(self, spec: RouteSpec) -> None:
         entries = current_entries(spec)
-        installed = False
         if not any(spec.matches(e) for e in entries):
             existing = [describe_entry(e) for e in entries if entry_metric(e) == spec.metric]
             action = f"修复（原为 {existing[0]}）" if existing else "补齐"
             self._ip_change([*spec.family, "route", "replace", *spec.route_args()], action)
-            installed = True
 
         # replace 已覆盖同 metric 的条目；metric 更小的不一致路由会抢走流量，删除
         for e in entries:
@@ -502,7 +498,6 @@ class LinuxReconciler(Reconciler):
             if self.wanted_by_active(spec, e):
                 continue  # routes.json 中另一条生效的同目的地路由要的就是它
             self._ip_del(spec, e, "删除冲突路由")
-        return installed
 
     def cleanup_one(self, spec: RouteSpec, action: str = "删除不生效的路由") -> None:
         for e in current_entries(spec):
@@ -655,7 +650,7 @@ class WindowsReconciler(Reconciler):
         return (f"-DestinationPrefix {ps_quote(dest)} -InterfaceIndex {ifindex} "
                 f"-NextHop {ps_quote(nexthop)} -PolicyStore ActiveStore")
 
-    def reconcile_one(self, spec: RouteSpec) -> bool:
+    def reconcile_one(self, spec: RouteSpec) -> None:
         # 快照只在每次检查开始时读一次；每做一个改动（dry-run 也一样）都同步更新快照，
         # 后面同目的地的条目看到的是改动后的状态，不会把刚修好的路由当成冲突删掉
         entries = self.table.entries(spec)
@@ -664,10 +659,8 @@ class WindowsReconciler(Reconciler):
         nexthop = str(spec.gateway) if spec.gateway else ("::" if spec.network.version == 6 else "0.0.0.0")
         key = self._route_key(spec.dest, ifindex, nexthop)
         fixed = None
-        installed = False
 
         if not any(spec.matches(e) for e in entries):
-            installed = True
             same_key = [e for e in entries if e["ifindex"] == ifindex and e["gateway"] == (
                 str(spec.gateway) if spec.gateway else None)]
             if same_key:
@@ -696,7 +689,6 @@ class WindowsReconciler(Reconciler):
             if entry_metric(e) != spec.metric and e["metric"] + e["ifmetric"] >= wanted:
                 continue
             self._remove(spec, e, "删除冲突路由")
-        return installed
 
     def cleanup_one(self, spec: RouteSpec, action: str = "删除不生效的路由") -> None:
         for e in self.table.entries(spec):
