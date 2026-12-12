@@ -14,7 +14,7 @@
 | `install.ps1` | Windows 上安装 / 更新 / 卸载服务（需管理员） |
 | `winsw.json` | `install.ps1` 使用的 WinSW 版本、下载链接和 SHA256 |
 | `python.json` | 找不到 Python 时 `install.ps1` 用 winget 安装的版本（`wingetId`） |
-| `example/routes.json` | 路由文件示例：按网关分组的两个子网（路由组）和一条单独写的路由，都带 `description` |
+| `example/routes.json` | 路由文件示例：按网关分组的两个子网（路由组）和一条单独写的路由，带 `description` 和注释 |
 | `example/unitao-auto-routes.service` | systemd unit 模板（`{auto-route-dir}` 由 `install.sh` 替换） |
 | `example/unitao-auto-routes.xml` | WinSW 配置模板（`{python}`、`{auto-route-dir}` 由 `install.ps1` 替换） |
 
@@ -57,6 +57,28 @@
 
 - `gateway` 和 `dev` 至少填一个。
 - 完全相同的条目不能重复；同一目的地可以写多条：不同 metric 并存（主备路由），或不同 `gateway`（按子网选路由，见下）。
+
+### 注释
+
+`routes.json` 支持 JSONC 风格的注释：`//` 到行尾，以及 `/* ... */` 块注释。读取前会去掉，不参与路由比较，字符串里的 `//` 和 `/*` 不受影响：
+
+```jsonc
+{
+  // 公司内网
+  "routes": [
+    /* 在家经 VPN VM */ { "description": "家里", "gateway": "192.168.1.1" },
+    {
+      "gateway": "192.168.2.1",
+      "destinations": [
+        "10.0.0.0/8",     // 公司内网
+        "172.16.0.0/12"   // 研发网
+      ]
+    }
+  ]
+}
+```
+
+注释是给 `routes.json` 看的；想在日志和 `routes.current.json` 里看到说明时用 `description`（见上表）。用 `jq` 等严格的 JSON 工具处理这个文件前，需要先去掉注释。
 
 ### 路由组
 
