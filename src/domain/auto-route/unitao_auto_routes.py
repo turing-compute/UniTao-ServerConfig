@@ -48,6 +48,7 @@ routes.json 格式:
   {"routes": [{"destination": "10.0.0.0/8", "gateway": "192.168.1.1", "dev": "eth0", "metric": 100}]}
   destination 必填（"default" 等同 0.0.0.0/0），gateway / dev / metric 可选，至少要有 gateway 或 dev。
   description 可选（字符串），说明路由的用途，只用于日志和 routes.current.json，不参与路由比较。
+  支持 // 行注释和 /* */ 块注释（JSONC 风格），读取前去掉，字符串内的 // 和 /* 不受影响。
   路由组：用 destinations（数组）代替 destination，组内各目的地共用 gateway / dev / metric，
   展开成多条路由；按子网选路由时整组一起生效或不生效:
   {"routes": [{"gateway": "192.168.2.1", "destinations": ["10.0.0.0/8", "172.16.0.0/12"]},
@@ -200,12 +201,55 @@ def describe_entry(entry: dict) -> str:
     return " ".join(parts)
 
 
+def strip_jsonc_comments(text: str) -> str:
+    """去掉 JSONC 风格的注释：// 到行尾，以及 /* ... */ 块注释。
+
+    字符串内的 // 和 /* 不受影响。注释内容替换成空格并保留换行，
+    这样 json 报错的行列号仍然对得上原文件。
+    """
+    out = []
+    i, n = 0, len(text)
+    in_string = False
+    while i < n:
+        ch = text[i]
+        if in_string:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:   # 转义字符：原样复制下一个字符
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_string = False
+            i += 1
+        elif ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+        elif text.startswith("//", i):
+            end = text.find("\n", i)
+            if end == -1:
+                end = n
+            out.append(" " * (end - i))
+            i = end
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            if end == -1:
+                raise ValueError("块注释 /* 没有闭合")
+            out.append("".join(c if c == "\n" else " " for c in text[i:end + 2]))
+            i = end + 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
 def load_routes(path: Path) -> list[RouteSpec]:
     if not path.is_file():
         raise ValueError(f"路由文件不存在: {path}")
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))  # Windows 记事本可能带 BOM
-    except (OSError, json.JSONDecodeError) as e:
+        text = path.read_text(encoding="utf-8-sig")  # Windows 记事本可能带 BOM
+        data = json.loads(strip_jsonc_comments(text))
+    except (OSError, ValueError) as e:   # JSONDecodeError 是 ValueError 的子类
         raise ValueError(f"读取路由文件失败: {e}") from e
     if not isinstance(data, dict):
         raise ValueError("路由文件顶层必须是对象")
